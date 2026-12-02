@@ -43,7 +43,12 @@ from flyfun_common.auth.jwt_utils import (
 )
 from flyfun_common.auth.users import normalize_email, users_with_email
 from flyfun_common.db.deps import current_user_id, get_db
-from flyfun_common.db.models import ApiTokenRow, UserPreferencesRow, UserRow
+from flyfun_common.db.models import (
+    ApiTokenRow,
+    MagicLinkTokenRow,
+    UserPreferencesRow,
+    UserRow,
+)
 # Imported from the models module rather than the ``oauth`` package: the
 # package __init__ pulls in oauth.router, which would import back into auth.
 from flyfun_common.oauth.models import (
@@ -690,7 +695,19 @@ def create_auth_router(
         db.query(OAuthAuthorizationCodeRow).filter(
             OAuthAuthorizationCodeRow.user_id == user_id
         ).delete()
+        user = db.get(UserRow, user_id)
+        email_lower = normalize_email(user.email or "") if user else ""
         db.query(UserRow).filter(UserRow.id == user_id).delete()
+        # Magic-link tokens are keyed on email, not user_id, and keep the address
+        # and requesting IP. An unused one would also recreate the account.
+        # Compare in Python too: MySQL's collation equates lookalike addresses
+        # (see auth.users). After the user row: same lock order as consuming.
+        if email_lower:
+            for token in db.query(MagicLinkTokenRow).filter(
+                MagicLinkTokenRow.email == email_lower
+            ):
+                if token.email == email_lower:
+                    db.delete(token)
 
         logger.info("Account deleted for user %s", user_id)
 

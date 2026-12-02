@@ -273,3 +273,60 @@ def test_delete_account_sweeps_oauth_grants(tmp_path):
     finally:
         session.close()
         reset_engine()
+
+
+def test_delete_account_sweeps_magic_link_tokens(tmp_path):
+    """DELETE /auth/account removes the user's magic-link tokens.
+
+    They are keyed on the (lowercased) email, and hold the address and IP.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    os.environ["ENVIRONMENT"] = "development"
+    os.environ["DATA_DIR"] = str(tmp_path)
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from starlette.middleware.sessions import SessionMiddleware
+
+    from flyfun_common.auth.router import create_auth_router
+    from flyfun_common.db.engine import (
+        SessionLocal, ensure_dev_user, get_engine, init_shared_db, reset_engine,
+    )
+    from flyfun_common.db.models import MagicLinkTokenRow, UserRow
+
+    reset_engine()
+    get_engine()
+    init_shared_db()
+
+    session = SessionLocal()
+    try:
+        ensure_dev_user(session)
+        # OAuth providers' emails are stored with their case; tokens are not.
+        session.get(UserRow, "dev-user-001").email = "Pilot@Example.com"
+
+        now = datetime.now(timezone.utc)
+        for tid, email, used_at in (
+            ("used", "pilot@example.com", now),
+            ("unused", "pilot@example.com", None),
+            ("other", "other@example.com", None),
+        ):
+            session.add(MagicLinkTokenRow(
+                id=tid, email=email, token_hash=f"hash-{tid}",
+                expires_at=now + timedelta(minutes=15), used_at=used_at,
+                requested_ip="192.0.2.1",
+            ))
+        session.commit()
+
+        app = FastAPI()
+        app.add_middleware(SessionMiddleware, secret_key="test")
+        app.include_router(create_auth_router())
+
+        client = TestClient(app)
+        assert client.delete("/auth/account").status_code == 204
+
+        session.expire_all()
+        assert [r.id for r in session.query(MagicLinkTokenRow)] == ["other"]
+    finally:
+        session.close()
+        reset_engine()
