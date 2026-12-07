@@ -39,7 +39,7 @@ db/
 | `token_hash` | String(64) | SHA256 of `ff_...` token, unique+indexed |
 | `name` | String(256) | User-assigned label |
 | `expires_at` | DateTime(tz) | Nullable (no expiry if null) |
-| `last_used_at` | DateTime(tz) | Updated on each use |
+| `last_used_at` | DateTime(tz) | Stamped at most once per 10 min per token, on its own connection (0.6.14) — see auth.md "Usage stamps" |
 | `revoked` | Boolean | Soft revocation |
 
 **`cost_ledger`** — cross-app cost tracking (all apps write here via `record_cost()`):
@@ -56,7 +56,7 @@ db/
 | `category` | String(32) | Nullable — `"briefing"`, `"topup"` |
 | `description` | String(256) | Nullable — human-readable |
 | `detail_json` | Text | Nullable — rich structured data (e.g. CostBreakdown) |
-| `reference_id` | String(128) | Nullable — app-level FK as string |
+| `reference_id` | String(256) | Nullable — app-level FK as string. `record_cost()` clips a longer value to prefix + `-` + 8 hex of its SHA-1 (`clip_reference_id`), so a charge never fails on the length of what it points at (0.6.14; was 128, and a 183-char flight id failed every live-highlight charge) |
 
 Helper utilities in `flyfun_common.costs`: `record_cost()`, `get_total_cost()`, `get_cost_since()`, `get_cost_breakdown()`.
 
@@ -249,7 +249,7 @@ def cleanup_orphaned_data():
 - `get_engine()` is a **singleton** — once created, changing env vars has no effect. Use `reset_engine()` in tests.
 - `init_shared_db()` calls `Base.metadata.create_all()` which only creates tables from `flyfun_common.db.models`. App tables need their own `create_all()` call.
 - In dev mode, `current_user_id()` always returns `"dev-user-001"` without touching the DB.
-- **Never mix a bare `Depends(get_db)` into an app.** FastAPI caches a dependency per (callable, scope), so a request-scoped `get_db` next to the library's function-scoped one gives the request **two sessions**. The library's session holds `api_tokens.last_used_at`'s write lock (an `ff_` token's auth) until the function scope exits, after the endpoint: on a file SQLite DB the endpoint's own write then waits out the 30 s busy timeout and 500s, and on MySQL an endpoint writing that same token row (revoking it) waits out the lock timeout. **Migrate every `Depends(get_db)` in the same change that takes 0.6.12.** `find_request_scoped_db(app)` lists offending routes (nested dependencies included); assert it is empty. A request-scoped *yield* dependency that depends on the function-scoped `get_db` fails at import (`DependencyScopeError`) — give it `scope="function"` too.
+- **Never mix a bare `Depends(get_db)` into an app.** FastAPI caches a dependency per (callable, scope), so a request-scoped `get_db` next to the library's function-scoped one gives the request **two sessions**. Up to 0.6.13 the library's session also held `api_tokens.last_used_at`'s write lock until the function scope exited, which made the second session deadlock on SQLite; 0.6.14 moved that stamp onto its own connection, but two sessions still mean two pool checkouts and two transactions per request. **Migrate every `Depends(get_db)` in the same change that takes 0.6.12.** `find_request_scoped_db(app)` lists offending routes (nested dependencies included); assert it is empty. A request-scoped *yield* dependency that depends on the function-scoped `get_db` fails at import (`DependencyScopeError`) — give it `scope="function"` too.
 - Session work after the endpoint returns (a `StreamingResponse` body, `BackgroundTasks`) runs after the session is closed: open a `SessionLocal()` there instead.
 - `SessionLocal` must be configured (via `get_engine()` or `init_shared_db()`) before `get_db()` is called.
 

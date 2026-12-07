@@ -66,12 +66,15 @@ def token(db_session) -> dict[str, str]:
     return {"Authorization": f"Bearer {plain}"}
 
 
-def _last_used(db_session) -> datetime | None:
-    db_session.expire_all()
-    value = db_session.query(ApiTokenRow).one().last_used_at
+def _as_utc(value: datetime | None) -> datetime | None:
     if value is not None and value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value
+
+
+def _last_used(db_session) -> datetime | None:
+    db_session.expire_all()
+    return _as_utc(db_session.query(ApiTokenRow).one().last_used_at)
 
 
 def _set_last_used(db_session, value: datetime) -> None:
@@ -112,14 +115,55 @@ def test_stamped_again_once_the_window_is_over(client, db_session, token, monkey
     assert _just_now(_last_used(db_session))
 
 
-def test_stamp_is_not_part_of_the_request_session(client, db_session, token):
-    # Committed on its own connection: a request that fails after auth (its
-    # session rolled back) keeps the stamp, and nothing is left pending on the
-    # request session to hold a row lock until it commits.
-    assert client.get("/boom", headers=token).status_code == 404
-    assert not db_session.dirty
-    db_session.rollback()
-    assert _just_now(_last_used(db_session))
+def test_stamp_commits_on_its_own_connection(tmp_path, monkeypatch):
+    # A file DB with the default pool, so the stamp really takes a second
+    # connection (the StaticPool fixture would hand back the session's own).
+    # The request session's flushed change is rolled back; the stamp stays.
+    engine = create_engine(f"sqlite:///{tmp_path / 'auth.db'}", connect_args={"timeout": 1})
+    Base.metadata.create_all(engine)
+    plain = generate_api_token()
+    with sessionmaker(bind=engine)() as setup:
+        setup.add(UserRow(id="u1", email="u1@example.com", display_name="U1", approved=True))
+        setup.add(ApiTokenRow(user_id="u1", token_hash=hash_token(plain), name="t"))
+        setup.commit()
+    monkeypatch.setattr(deps, "_LAST_TOKEN_STAMP", {})
+
+    request_session = sessionmaker(bind=engine)()
+    request_session.query(ApiTokenRow).one()  # the auth SELECT
+    deps._touch_token_last_used(request_session, hash_token(plain))
+    request_session.get(UserRow, "u1").display_name = "changed"
+    request_session.flush()
+    request_session.rollback()
+    request_session.close()
+
+    with sessionmaker(bind=engine)() as check:
+        assert _just_now(_as_utc(check.query(ApiTokenRow).one().last_used_at))
+        assert check.get(UserRow, "u1").display_name == "U1"
+    engine.dispose()
+
+
+def test_server_databases_stamp_through_a_small_fail_fast_pool(monkeypatch):
+    from types import SimpleNamespace
+
+    from sqlalchemy.engine import make_url
+
+    created: list[tuple] = []
+    monkeypatch.setattr(deps, "_STAMP_ENGINES", {})
+    monkeypatch.setattr(deps, "create_engine", lambda url, **kw: created.append((url, kw)) or object())
+    url = make_url("mysql+pymysql://app:s3cret@db.internal/weatherbrief")
+    bound = SimpleNamespace(dialect=SimpleNamespace(name="mysql"), url=url)
+    session = SimpleNamespace(get_bind=lambda: bound)
+
+    first = deps._stamp_engine(session)
+    assert deps._stamp_engine(session) is first  # one per database, cached
+    [(got_url, kwargs)] = created
+    assert got_url.password == "s3cret"
+    assert kwargs["pool_size"] == 1 and kwargs["max_overflow"] == 1
+    assert kwargs["pool_timeout"] == deps.STAMP_POOL_TIMEOUT_S
+
+
+def test_sqlite_stamps_through_the_sessions_own_engine(db_session):
+    assert deps._stamp_engine(db_session) is db_session.get_bind()
 
 
 def test_a_failing_stamp_never_breaks_auth(client, db_session, token, monkeypatch):
