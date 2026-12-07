@@ -88,3 +88,32 @@ def test_record_cost_extended_fields_default_none(db):
     assert row.description is None
     assert row.detail_json is None
     assert row.reference_id is None
+
+
+# --- reference_id clipping ---------------------------------------------------
+# A charge must never fail on the length of what it points at: a 183-char
+# route-derived flight id broke every live-highlight charge for that flight.
+
+def test_reference_id_that_fits_is_stored_as_is(db):
+    ref = "x" * 183
+    assert record_cost(db, "u1", "weather", "live_highlight", 0.01, reference_id=ref).reference_id == ref
+
+
+def test_reference_id_over_the_column_is_clipped_deterministically(db):
+    from flyfun_common.costs import REFERENCE_ID_MAX_LEN, clip_reference_id
+
+    long_a = "a" * 300
+    long_b = "a" * 299 + "b"  # same prefix, different tail
+    stored = record_cost(db, "u1", "weather", "live_highlight", 0.01, reference_id=long_a).reference_id
+
+    assert REFERENCE_ID_MAX_LEN == 256
+    assert len(stored) == REFERENCE_ID_MAX_LEN
+    assert stored == clip_reference_id(long_a)
+    assert stored.startswith("a" * (REFERENCE_ID_MAX_LEN - 9) + "-")
+    assert clip_reference_id(long_b) != stored
+
+
+def test_reference_id_none_stays_none():
+    from flyfun_common.costs import clip_reference_id
+
+    assert clip_reference_id(None) is None

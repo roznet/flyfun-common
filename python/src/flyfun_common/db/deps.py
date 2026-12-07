@@ -11,13 +11,15 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 import time
 from collections.abc import Generator
 from datetime import datetime, timedelta, timezone
 
 import jwt
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import or_, update
+from sqlalchemy import create_engine, or_, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from flyfun_common.auth.config import COOKIE_NAME, get_jwt_secret
@@ -217,6 +219,44 @@ def _authenticate_bearer_token(token: str, db: Session) -> tuple[str, str | None
     return row.user_id, row.scope
 
 
+# ---------------------------------------------------------------------------
+# Usage stamps (``api_tokens.last_used_at``, ``users.last_seen_at``) commit on a
+# connection of their own, never the request session's. On a server database
+# that connection comes from a dedicated two-connection pool that gives up
+# after half a second: borrowing it from the app's pool instead means a request
+# that already holds one connection waits for a second, and when the pool is
+# full (every token's first request after a restart) every such request stalls
+# for the whole ``pool_timeout`` before the stamp fails anyway.
+# ---------------------------------------------------------------------------
+STAMP_POOL_TIMEOUT_S = 0.5
+_STAMP_ENGINES: dict[str, Engine] = {}
+_STAMP_ENGINES_LOCK = threading.Lock()
+
+
+def _stamp_engine(db: Session) -> Engine:
+    """The engine a usage stamp writes through, for the request session *db*."""
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)
+    if engine.dialect.name == "sqlite":
+        # An in-memory (StaticPool) database exists only on its own engine,
+        # and SQLite has no connection pool worth protecting.
+        return engine
+    key = engine.url.render_as_string(hide_password=False)
+    with _STAMP_ENGINES_LOCK:
+        stamp = _STAMP_ENGINES.get(key)
+        if stamp is None:
+            stamp = create_engine(
+                engine.url,
+                pool_size=1,
+                max_overflow=1,
+                pool_timeout=STAMP_POOL_TIMEOUT_S,
+                pool_pre_ping=True,
+                pool_recycle=3600,
+            )
+            _STAMP_ENGINES[key] = stamp
+    return stamp
+
+
 # ``api_tokens.last_used_at``: same shape as the ``users.last_seen_at`` stamp
 # below. Setting it on the request session's row and flushing took a row lock
 # held until the request committed, so concurrent requests on one token (an MCP
@@ -245,8 +285,7 @@ def _touch_token_last_used(db: Session, token_hash: str) -> None:
     _LAST_TOKEN_STAMP[token_hash] = mono
     now = datetime.now(timezone.utc)
     try:
-        bind = db.get_bind()
-        with getattr(bind, "engine", bind).begin() as conn:
+        with _stamp_engine(db).begin() as conn:
             conn.execute(
                 update(ApiTokenRow)
                 .where(
@@ -384,10 +423,7 @@ def _touch_last_seen(
     _LAST_STAMP[user_id] = mono
     now = datetime.now(timezone.utc)
     try:
-        bind = db.get_bind()
-        # A fresh connection from the request session's engine (not the
-        # session's own transaction), so the stamp commits on its own.
-        with getattr(bind, "engine", bind).begin() as conn:
+        with _stamp_engine(db).begin() as conn:
             conn.execute(
                 update(UserRow)
                 .where(
