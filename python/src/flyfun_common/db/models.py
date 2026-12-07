@@ -147,7 +147,9 @@ class CostLedgerRow(Base):
     category: Mapped[str | None] = mapped_column(String(32), nullable=True)
     description: Mapped[str | None] = mapped_column(String(256), nullable=True)
     detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
-    reference_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # 255, not 128: a live-highlight charge references its flight id, and a
+    # route-derived id reached 183 characters (2026-12-07), failing the INSERT.
+    reference_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class DonationRow(Base):
