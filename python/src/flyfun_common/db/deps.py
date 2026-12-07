@@ -213,9 +213,55 @@ def _authenticate_bearer_token(token: str, db: Session) -> tuple[str, str | None
         if expires <= datetime.now(timezone.utc):
             raise HTTPException(status_code=401, detail="Token expired")
 
-    row.last_used_at = datetime.now(timezone.utc)
-    db.flush()
+    _touch_token_last_used(db, token_hash)
     return row.user_id, row.scope
+
+
+# ``api_tokens.last_used_at``: same shape as the ``users.last_seen_at`` stamp
+# below. Setting it on the request session's row and flushing took a row lock
+# held until the request committed, so concurrent requests on one token (an MCP
+# connector's parallel tool calls) queued behind each other: 2.8 s of lock wait
+# for one UPDATE in the 2026-12-07 slow log. A conditional UPDATE on its own
+# connection, committed at once, at most once per resolution window, holds
+# nothing for the rest of the request.
+TOKEN_LAST_USED_RESOLUTION = timedelta(minutes=10)
+# token_hash -> monotonic time of the last stamp attempt in this process.
+_LAST_TOKEN_STAMP: dict[str, float] = {}
+_token_stamp_failure_logged = False
+
+
+def _touch_token_last_used(db: Session, token_hash: str) -> None:
+    """Advance ``api_tokens.last_used_at``, at most once per resolution window.
+
+    Checked in-process first, then in SQL so another process's recent stamp is
+    respected too. A NULL is always stamped. Never raises: a failed stamp costs
+    a logged warning, never an auth error.
+    """
+    global _token_stamp_failure_logged
+    mono = time.monotonic()
+    last = _LAST_TOKEN_STAMP.get(token_hash)
+    if last is not None and mono - last < TOKEN_LAST_USED_RESOLUTION.total_seconds():
+        return
+    _LAST_TOKEN_STAMP[token_hash] = mono
+    now = datetime.now(timezone.utc)
+    try:
+        bind = db.get_bind()
+        with getattr(bind, "engine", bind).begin() as conn:
+            conn.execute(
+                update(ApiTokenRow)
+                .where(
+                    ApiTokenRow.token_hash == token_hash,
+                    or_(
+                        ApiTokenRow.last_used_at.is_(None),
+                        ApiTokenRow.last_used_at < now - TOKEN_LAST_USED_RESOLUTION,
+                    ),
+                )
+                .values(last_used_at=now)
+            )
+    except Exception:  # noqa: BLE001 - a usage stamp must never fail a request
+        if not _token_stamp_failure_logged:
+            _token_stamp_failure_logged = True
+            logger.warning("api_tokens.last_used_at stamp failed", exc_info=True)
 
 
 def _decode_user_id(
