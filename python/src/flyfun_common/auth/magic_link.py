@@ -44,8 +44,14 @@ from flyfun_common.auth.config import (
     get_jwt_secret,
     is_dev_mode,
 )
+from flyfun_common.auth.client_ip import client_ip as _client_ip
 from flyfun_common.auth.jwt_utils import create_token
 from flyfun_common.auth.users import normalize_email, user_with_email
+from flyfun_common.auth.signup_guard import (
+    OnSignupRefused,
+    guard_new_account,
+    record_new_account,
+)
 from flyfun_common.auth.rate_limit import (
     check_email_request_rate,
     check_ip_consume_rate,
@@ -117,27 +123,6 @@ def _is_safe_relative_path(value: str | None) -> bool:
     return parsed.scheme == "" and parsed.netloc == ""
 
 
-def _client_ip(request: Request) -> str | None:
-    """Best-effort trusted client IP for rate limiting.
-
-    The leftmost ``X-Forwarded-For`` entry is client-supplied and therefore
-    spoofable (our edge proxy appends, it does not replace). Prefer
-    ``X-Real-IP`` (Caddy sets it to the real peer via
-    ``header_up X-Real-IP {remote_host}``); otherwise take the *rightmost*
-    XFF token (the one our own proxy appended), matching the weather app's
-    ``security._client_ip``.
-    """
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip and real_ip.strip():
-        return real_ip.strip()
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[-1].strip() or None
-    if request.client:
-        return request.client.host
-    return None
-
-
 def _build_verify_link(request: Request, token: str, next_path: str | None) -> str:
     base = str(request.url_for("magic_link_verify"))
     if not is_dev_mode():
@@ -154,6 +139,7 @@ def _find_or_create_user_by_email(
     *,
     on_new_user: Callable | None = None,
     request: Request | None = None,
+    on_signup_refused: OnSignupRefused | None = None,
 ) -> UserRow:
     """Locate a user by email or create one with ``provider='email'``.
 
@@ -162,11 +148,19 @@ def _find_or_create_user_by_email(
     Email-keyed lookup is case-insensitive. When an existing row is found,
     its ``provider`` field is preserved (a Google user verifying via
     magic-link stays ``provider='google'``).
+
+    Creating a user goes through ``signup_guard`` first (per-IP and
+    per-domain limits); signing in to an existing one never does.
     """
     email_lower = normalize_email(email)
     user = user_with_email(db, email_lower)
 
     if user is None:
+        ip = _client_ip(request) if request is not None else None
+        guard_new_account(
+            db, provider="email", email=email_lower, ip=ip,
+            on_signup_refused=on_signup_refused,
+        )
         user = UserRow(
             id=str(uuid.uuid4()),
             provider="email",
@@ -177,6 +171,9 @@ def _find_or_create_user_by_email(
         )
         db.add(user)
         db.flush()
+        record_new_account(
+            db, provider="email", email=email_lower, ip=ip, user_id=user.id
+        )
         logger.info("New user created via email magic-link: %s", user.id)
         if on_new_user and request is not None:
             try:
@@ -262,6 +259,7 @@ def build_magic_link_router(
     *,
     send_magic_link_email: SendMagicLinkEmail | None,
     on_new_user: Callable | None,
+    on_signup_refused: OnSignupRefused | None = None,
 ) -> APIRouter:
     """Build the magic-link sub-router included by ``create_auth_router``.
 
@@ -375,7 +373,8 @@ def build_magic_link_router(
             )
 
         user = _find_or_create_user_by_email(
-            db, row.email, on_new_user=on_new_user, request=request
+            db, row.email, on_new_user=on_new_user, request=request,
+            on_signup_refused=on_signup_refused,
         )
 
         # Pending-user parity with the OAuth callback: do not mint a JWT;
@@ -460,7 +459,8 @@ def build_magic_link_router(
             )
 
         user = _find_or_create_user_by_email(
-            db, match.email, on_new_user=on_new_user, request=request
+            db, match.email, on_new_user=on_new_user, request=request,
+            on_signup_refused=on_signup_refused,
         )
 
         if not user.approved:

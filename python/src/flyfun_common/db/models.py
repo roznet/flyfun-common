@@ -131,6 +131,39 @@ class MagicLinkConsumeAttemptRow(Base):
     )
 
 
+class SignupEventRow(Base):
+    """One new-account attempt: created, or refused by ``auth.signup_guard``.
+
+    The log the signup limits count over (per IP, per email domain) and the
+    source of the admin digest's "new accounts by IP / domain" section. Rows
+    are written only when an account would be *created*; signing in to an
+    existing account never touches this table. Kept 90 days
+    (``purge_old_signup_events``). Created by the weather app's Alembic
+    (shared DB), like ``cost_ledger``.
+    """
+
+    __tablename__ = "signup_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        index=True,
+    )
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    email: Mapped[str] = mapped_column(String(256), default="")
+    # Lower-cased part after the last "@"; "" when the provider gave no email.
+    email_domain: Mapped[str] = mapped_column(String(191), default="", index=True)
+    provider: Mapped[str] = mapped_column(String(32))  # email | google | apple
+    # "created" or "refused". Limits count "created" rows only.
+    outcome: Mapped[str] = mapped_column(String(16))
+    # Why it was refused (ip_limit | domain_day | domain_week | disposable);
+    # NULL when created.
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # The new user's id when created. No FK: the row outlives a deleted user.
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class CostLedgerRow(Base):
     __tablename__ = "cost_ledger"
 

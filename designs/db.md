@@ -101,6 +101,20 @@ Helper utilities in `flyfun_common.payments` (`donations`, `stripe_client`) and 
 | `ip` | String(64) indexed | |
 | `attempted_at` | DateTime(tz) indexed | |
 
+**`signup_events`** — one row per new-account attempt (created or refused), counted by `auth.signup_guard`'s per-IP / per-domain limits and grouped for the admin digest. Created by the weather app's Alembic. Kept 90 days (`purge_old_signup_events`).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | Integer PK | Auto-increment |
+| `created_at` | DateTime(tz) indexed | Sliding windows |
+| `ip` | String(64) nullable indexed | Trusted client IP |
+| `email` | String(256) | Lowercased; blanked when the account is deleted |
+| `email_domain` | String(191) indexed | |
+| `provider` | String(32) | email / google / apple |
+| `outcome` | String(16) | created / refused |
+| `reason` | String(32) nullable | ip_limit / domain_day / domain_week / disposable |
+| `user_id` | String(64) nullable | No FK: outlives the user |
+
 Consumer apps **must add an `ix_users_email` index** on `users.email` in their migration. The magic-link consume path reads users by lowercased email; without an index this is a full scan.
 
 ### No ORM Relationships on Shared Models

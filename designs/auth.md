@@ -18,7 +18,10 @@ auth/
 ├── router.py      # create_auth_router() → FastAPI APIRouter
 ├── magic_link.py  # email magic-link + OTP sub-router & helpers
 ├── users.py       # email-keyed user lookup shared by magic-link and OAuth linking
-└── rate_limit.py  # DB-backed sliding-window limits for magic-link
+├── rate_limit.py  # DB-backed sliding-window limits for magic-link
+├── client_ip.py   # trusted client IP (X-Real-IP, else rightmost XFF)
+├── signup_guard.py # new-account limits per IP / email domain + admin digest grouping
+└── domain_lists/   # standard_email_domains.txt, disposable_email_domains.txt
 ```
 
 ### SSO Mechanism
@@ -97,11 +100,23 @@ The OAuth side links too, more strictly: `_find_or_create_user` falls back to `a
 
 Counters run as `count(*)` over `magic_link_tokens.created_at` (for /request) and `magic_link_consume_attempts.attempted_at` (for /consume). No separate counter table.
 
+**Signup limits** (`signup_guard.py`, new accounts only, skipped when `is_dev_mode()`). Added after a scanner opened 7 accounts in 3 h from one IP on one catch-all domain: magic-link verification proves nothing on a catch-all mailbox, and nothing capped *new accounts*.
+
+- Called only on the branch that creates a user (`_find_or_create_user_by_email`, `_find_or_create_user`). Signing in to, or linking to, an existing account never touches it.
+- Per IP: 2 email signups / 24 h; 5 Google/Apple signups / 24 h (counted separately; OAuth identities are costly to fake).
+- Per email domain, email signups only, for a domain not in `domain_lists/standard_email_domains.txt` and not allowlisted: 2 / 24 h and 5 / 7 days across all IPs. Allowlist (clubs, companies): `FLYFUN_SIGNUP_ALLOWED_DOMAINS` (comma list) and/or `FLYFUN_SIGNUP_ALLOWED_DOMAINS_FILE` (one per line), read per call, subdomains included.
+- Disposable domains (`domain_lists/disposable_email_domains.txt`, vendored snapshot of the disposable-email-domains project, parent-domain match): 400. Refresh with `python/scripts/refresh_disposable_domains.py` before a release.
+- Over a limit: 429. The refusal is logged in `signup_events` and **committed before raising** (`get_db` rolls back on exceptions), then `on_signup_refused(refusal, db)` (a `create_auth_router` argument) fires at most once per IP / domain per 24 h, for the app's admin alert.
+- On the magic-link path the check runs at consume time (account creation), not at `/request`: a pre-check there would answer differently for new vs existing emails (enumeration) and would block existing users on a newly-disposable domain.
+- **Fails open**: the queries run in a savepoint; if `signup_events` is missing (migration not run yet) the signup goes through and an error is logged.
+- `delete_account` blanks the email on the user's `signup_events` rows but keeps them, so create-delete-create can't reset the IP/domain counts.
+- `signup_activity(db, since, until)` groups a window's events by IP (2+ attempts) and non-standard domain and flags new users that look scripted (a 10-digit Unix timestamp, or `probe`/`idor`/`race`/`test` not inside a longer word) for the app's admin digest. `purge_old_signup_events(db)` keeps 90 days; apps call it from their retention loop.
+
 **Token cleanup**: `purge_expired_magic_link_tokens(db, older_than_hours=24)` deletes expired tokens and old consume-attempt rows. flyfun-common does NOT schedule — consumer apps call this from their own retention loop.
 
 **Consumer-app responsibilities** (not in flyfun-common):
 
-1. **Alembic migration** for `magic_link_tokens` + `magic_link_consume_attempts` tables, plus a `ix_users_email` index on `users.email` (every consume reads it).
+1. **Alembic migration** for `magic_link_tokens` + `magic_link_consume_attempts` (+ `signup_events`) tables, plus a `ix_users_email` index on `users.email` (every consume reads it).
 2. **Email template** + `send_magic_link_email` callback wired into `create_auth_router`.
 3. **`/login.html`** showing an email-input form that POSTs to `/auth/magic-link/request`.
 4. **`/auth-verify.html`** confirmation page that POSTs to `/auth/magic-link/consume`.

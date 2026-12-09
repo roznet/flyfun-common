@@ -8,6 +8,7 @@ from flyfun_common.db.models import (
     CostLedgerRow,
     MagicLinkTokenRow,
     MagicLinkConsumeAttemptRow,
+    SignupEventRow,
 )
 from flyfun_common.db.engine import (
     get_engine,
@@ -46,6 +47,7 @@ __all__ = [
     "CostLedgerRow",
     "MagicLinkTokenRow",
     "MagicLinkConsumeAttemptRow",
+    "SignupEventRow",
     "get_engine",
     "reset_engine",
     "init_shared_db",

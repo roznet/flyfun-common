@@ -41,11 +41,18 @@ from flyfun_common.auth.jwt_utils import (
     decode_exchange_code,
     get_jwt_cookie_max_age,
 )
+from flyfun_common.auth.client_ip import client_ip
+from flyfun_common.auth.signup_guard import (
+    OnSignupRefused,
+    guard_new_account,
+    record_new_account,
+)
 from flyfun_common.auth.users import normalize_email, users_with_email
 from flyfun_common.db.deps import current_user_id, get_db
 from flyfun_common.db.models import (
     ApiTokenRow,
     MagicLinkTokenRow,
+    SignupEventRow,
     UserPreferencesRow,
     UserRow,
 )
@@ -234,6 +241,7 @@ def _find_or_create_user(
     on_new_user: callable | None = None,
     request: Request | None = None,
     link_email: str = "",
+    on_signup_refused: OnSignupRefused | None = None,
 ) -> UserRow:
     """Find an existing user by (provider, provider_sub) or create a new one.
 
@@ -258,6 +266,11 @@ def _find_or_create_user(
                 provider, user.provider, user.id,
             )
     if user is None:
+        ip = client_ip(request) if request is not None else None
+        guard_new_account(
+            db, provider=provider, email=email, ip=ip,
+            on_signup_refused=on_signup_refused,
+        )
         user = UserRow(
             id=str(uuid.uuid4()),
             provider=provider,
@@ -268,6 +281,9 @@ def _find_or_create_user(
         )
         db.add(user)
         db.flush()
+        record_new_account(
+            db, provider=provider, email=email, ip=ip, user_id=user.id
+        )
         logger.info("New user created via %s: %s", provider, user.id)
 
         if on_new_user and request:
@@ -309,6 +325,7 @@ def create_auth_router(
     on_new_user: callable | None = None,
     on_delete_user: callable | None = None,
     send_magic_link_email: callable | None = None,
+    on_signup_refused: OnSignupRefused | None = None,
 ) -> APIRouter:
     """Create an auth router.
 
@@ -322,6 +339,9 @@ def create_auth_router(
                      enables the magic-link sign-in path and lists ``email``
                      in ``/auth/providers``. Apps supply this from their own
                      email infra; flyfun-common stays mail-stack agnostic.
+        on_signup_refused: Optional callback(refusal: SignupRefusal, db: Session)
+                     called when ``signup_guard`` refuses a new account, at
+                     most once per IP or email domain per 24 h (admin alert).
     """
     router = APIRouter(prefix="/auth", tags=["auth"])
     oauth = create_oauth()
@@ -456,6 +476,7 @@ def create_auth_router(
         user = _find_or_create_user(
             db, provider, provider_sub, email, name,
             on_new_user=on_new_user, request=request,
+            on_signup_refused=on_signup_refused,
             link_email=_linkable_email(
                 provider, token.get("userinfo") or {}, email
             ),
@@ -622,6 +643,7 @@ def create_auth_router(
         user = _find_or_create_user(
             db, "apple", sub, email, name,
             on_new_user=on_new_user, request=request,
+            on_signup_refused=on_signup_refused,
             link_email=_linkable_email("apple", claims, email),
         )
 
@@ -724,6 +746,13 @@ def create_auth_router(
                 if token.email == email_lower:
                     db.delete(token)
 
+        # Signup log: keep the row (IP/domain limits must still count a
+        # deleted account, or create-delete-create bypasses them) but drop
+        # the address. Purged after 90 days anyway.
+        db.query(SignupEventRow).filter(SignupEventRow.user_id == user_id).update(
+            {SignupEventRow.email: ""}, synchronize_session=False
+        )
+
         logger.info("Account deleted for user %s", user_id)
 
         response = Response(status_code=204)
@@ -741,6 +770,7 @@ def create_auth_router(
             build_magic_link_router(
                 send_magic_link_email=send_magic_link_email,
                 on_new_user=on_new_user,
+                on_signup_refused=on_signup_refused,
             )
         )
 
