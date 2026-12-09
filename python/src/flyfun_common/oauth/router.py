@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote_plus, urlencode, urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -39,8 +39,13 @@ _CODE_LIFETIME = timedelta(minutes=10)
 # --- Request / response models ---
 
 
+# oauth_clients.client_name is String(256); longer names used to reach MySQL
+# and fail as a 500 (DataError 1406). Validate here so it's a 422.
+MAX_CLIENT_NAME_LENGTH = 256
+
+
 class RegisterRequest(BaseModel):
-    client_name: str
+    client_name: str = Field(max_length=MAX_CLIENT_NAME_LENGTH)
     redirect_uris: list[str]
     grant_types: list[str] = ["authorization_code", "refresh_token"]
     token_endpoint_auth_method: str | None = None

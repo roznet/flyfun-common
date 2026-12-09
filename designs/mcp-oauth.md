@@ -99,7 +99,7 @@ Response:
 |--------|------|-------|
 | id | String(64) PK | `mcp_` + random |
 | client_secret_hash | String(64) | SHA-256 hex of secret |
-| client_name | String(256) | Display name, default `""` |
+| client_name | String(256) | Display name, default `""`. `RegisterRequest` caps it at 256 (`MAX_CLIENT_NAME_LENGTH`) so an overlong name is a 422, not a MySQL DataError 500 |
 | redirect_uris_json | Text | JSON array of allowed URIs |
 | created_at | DateTime(tz) | Auto-set to UTC now |
 

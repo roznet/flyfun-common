@@ -186,6 +186,7 @@ def my_data(user_id: str = Depends(current_user_id), db=Depends(get_db)):
 - `SessionMiddleware` is required on the FastAPI app for OAuth state to survive the Google redirect roundtrip. Each app must add it.
 - In production behind Caddy, the callback replaces `http://` with `https://` in the redirect URI. This assumes the app sees the proxied scheme.
 - The `COOKIE_DOMAIN` env var overrides the default `.flyfun.aero` if needed.
+- `POST /auth/apple/token`: a token whose `kid` matches no Apple key is a 401 (PyJWT raises `PyJWKClientError`, which is not an `InvalidTokenError`, so catch both); Apple's JWKS unreachable (`PyJWKClientConnectionError`) is a 503. Each unknown kid would force a JWKS refetch: the client sets `cooldown_duration` (`_APPLE_JWKS_COOLDOWN_S`, needs PyJWT >= 2.14) so forged kids can refetch at most once a minute. A genuine Apple key rotation can wait up to that long.
 - Dev mode JWT secret is hardcoded and insecure — `get_jwt_secret()` raises if you try to use it in production.
 
 ## Environment Variables

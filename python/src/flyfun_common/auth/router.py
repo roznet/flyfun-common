@@ -62,6 +62,8 @@ logger = logging.getLogger(__name__)
 # Apple's JWKS endpoint for verifying identity tokens
 _APPLE_JWKS_URL = "https://appleid.apple.com/auth/keys"
 _apple_jwks_client: pyjwt.PyJWKClient | None = None
+# Minimum seconds between forced JWKS refetches triggered by an unknown kid.
+_APPLE_JWKS_COOLDOWN_S = 60.0
 
 # Client-generated OAuth `state` nonce: opaque, URL-safe, bounded length.
 _OAUTH_STATE_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
@@ -100,10 +102,17 @@ def _is_safe_relative_path(value: str) -> bool:
 
 
 def _get_apple_jwks_client() -> pyjwt.PyJWKClient:
-    """Lazily create a cached JWKS client for Apple's public keys."""
+    """Lazily create a cached JWKS client for Apple's public keys.
+
+    An unknown ``kid`` forces a JWKS refetch; PyJWT >= 2.14 rate-limits those
+    to one per ``cooldown_duration`` seconds, so a stream of forged kids can't
+    make us hammer Apple (hence the PyJWT floor in pyproject.toml).
+    """
     global _apple_jwks_client
     if _apple_jwks_client is None:
-        _apple_jwks_client = pyjwt.PyJWKClient(_APPLE_JWKS_URL, cache_keys=True)
+        _apple_jwks_client = pyjwt.PyJWKClient(
+            _APPLE_JWKS_URL, cache_keys=True, cooldown_duration=_APPLE_JWKS_COOLDOWN_S
+        )
     return _apple_jwks_client
 
 
@@ -590,7 +599,13 @@ def create_auth_router(
             )
         except pyjwt.ExpiredSignatureError:
             raise HTTPException(status_code=401, detail="Identity token has expired")
-        except pyjwt.InvalidTokenError as exc:
+        except pyjwt.PyJWKClientConnectionError as exc:
+            # Apple's JWKS endpoint unreachable: our problem, not the token's.
+            logger.error("Apple JWKS fetch failed: %s", exc)
+            raise HTTPException(status_code=503, detail="Apple Sign In is temporarily unavailable")
+        except (pyjwt.InvalidTokenError, pyjwt.PyJWKClientError) as exc:
+            # PyJWKClientError: no Apple key matches the token's kid (forged or
+            # junk token). It is not an InvalidTokenError, so it used to 500.
             logger.warning("Apple identity token validation failed: %s", exc)
             raise HTTPException(status_code=401, detail="Invalid identity token")
 
