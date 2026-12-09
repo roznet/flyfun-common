@@ -22,6 +22,12 @@ from flyfun_common.auth.middleware import (
     mark_session_authenticated,
 )
 from flyfun_common.auth.router import create_auth_router
+from flyfun_common.auth.signup_guard import (
+    SignupActivity,
+    SignupRefusal,
+    purge_old_signup_events,
+    signup_activity,
+)
 
 __all__ = [
     "COOKIE_NAME",
@@ -40,4 +46,8 @@ __all__ = [
     "mark_session_authenticated",
     "create_auth_router",
     "purge_expired_magic_link_tokens",
+    "SignupActivity",
+    "SignupRefusal",
+    "purge_old_signup_events",
+    "signup_activity",
 ]

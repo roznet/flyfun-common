@@ -1,0 +1,126 @@
+# Mainstream consumer and known-good email domains (issue: signup protection).
+# A new email signup on a domain listed here is limited per IP only; any other
+# domain also gets the per-domain limits in auth/signup_guard.py.
+# One domain per line, lower case, exact match. "#" starts a comment.
+# Club or company domains: add them with FLYFUN_SIGNUP_ALLOWED_DOMAINS (env),
+# not here, so the list stays generic.
+
+# Google
+gmail.com
+googlemail.com
+# Apple
+icloud.com
+me.com
+mac.com
+privaterelay.appleid.com
+# Microsoft
+outlook.com
+outlook.fr
+outlook.de
+outlook.it
+outlook.es
+hotmail.com
+hotmail.co.uk
+hotmail.fr
+hotmail.de
+hotmail.it
+hotmail.es
+hotmail.be
+hotmail.ch
+hotmail.nl
+live.com
+live.co.uk
+live.fr
+live.de
+live.it
+live.nl
+live.be
+msn.com
+# Yahoo / AOL
+yahoo.com
+yahoo.co.uk
+yahoo.fr
+yahoo.de
+yahoo.it
+yahoo.es
+ymail.com
+rocketmail.com
+aol.com
+aol.co.uk
+aol.fr
+aim.com
+# Proton
+proton.me
+protonmail.com
+protonmail.ch
+pm.me
+# Other international
+fastmail.com
+fastmail.fm
+zoho.com
+mail.com
+hey.com
+tutanota.com
+tuta.io
+# Germany / Austria / Switzerland
+gmx.de
+gmx.net
+gmx.at
+gmx.ch
+gmx.com
+web.de
+t-online.de
+freenet.de
+posteo.de
+mailbox.org
+arcor.de
+bluewin.ch
+# France
+orange.fr
+wanadoo.fr
+free.fr
+sfr.fr
+neuf.fr
+laposte.net
+bbox.fr
+numericable.fr
+# United Kingdom / Ireland
+btinternet.com
+btopenworld.com
+virginmedia.com
+blueyonder.co.uk
+sky.com
+talktalk.net
+ntlworld.com
+eircom.net
+# Benelux
+telenet.be
+skynet.be
+ziggo.nl
+kpnmail.nl
+planet.nl
+home.nl
+xs4all.nl
+# Italy / Spain / Portugal
+libero.it
+virgilio.it
+tiscali.it
+alice.it
+tin.it
+telefonica.net
+sapo.pt
+# Nordics
+telia.com
+online.no
+# North America
+comcast.net
+verizon.net
+att.net
+sbcglobal.net
+bellsouth.net
+cox.net
+charter.net
+earthlink.net
+shaw.ca
+rogers.com
+sympatico.ca
