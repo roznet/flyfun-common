@@ -357,3 +357,53 @@ def test_google_callback_without_verified_claim_does_not_link(db, google_callbac
     assert user_id != "u-email"
     db.expire_all()
     assert len(_all_users(db)) == 2
+
+
+# --- JWKS failures (unknown kid, Apple unreachable) -----------------------------
+
+
+def _apple_token_jwks_raises(monkeypatch_db, exc):
+    from flyfun_common.auth import router as router_mod
+
+    class _Jwks:
+        def get_signing_key_from_jwt(self, token):
+            raise exc
+
+    monkeypatch_db.setenv("APPLE_APP_IDS", "aero.flyfun.test")
+    app = FastAPI()
+    app.add_middleware(SessionMiddleware, secret_key="test")
+    app.include_router(router_mod.create_auth_router())
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(router_mod, "_get_apple_jwks_client", lambda: _Jwks())
+        return TestClient(app, raise_server_exceptions=False).post(
+            "/auth/apple/token", json={"identity_token": "x"}
+        )
+
+
+def test_native_apple_token_unknown_kid_is_401(db, monkeypatch):
+    import jwt as pyjwt
+
+    resp = _apple_token_jwks_raises(
+        monkeypatch,
+        pyjwt.PyJWKClientError('Unable to find a signing key that matches: "ZZZFAKEKIDZZZ"'),
+    )
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Invalid identity token"
+
+
+def test_native_apple_token_jwks_unreachable_is_503(db, monkeypatch):
+    import jwt as pyjwt
+
+    resp = _apple_token_jwks_raises(
+        monkeypatch, pyjwt.PyJWKClientConnectionError("Fail to fetch data from the url")
+    )
+    assert resp.status_code == 503
+
+
+def test_apple_jwks_client_has_refetch_cooldown(monkeypatch):
+    """Unknown kids can only force a JWKS refetch once per cooldown."""
+    from flyfun_common.auth import router as router_mod
+
+    monkeypatch.setattr(router_mod, "_apple_jwks_client", None)
+    client = router_mod._get_apple_jwks_client()
+    assert client.cooldown_duration == router_mod._APPLE_JWKS_COOLDOWN_S > 0

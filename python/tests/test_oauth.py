@@ -1287,3 +1287,20 @@ def test_non_basic_authorization_header_falls_back_to_form(client):
         headers={"Authorization": "Bearer something"},
     )
     assert resp.status_code == 200, resp.text
+
+
+def test_register_client_rejects_overlong_name(client):
+    """A client_name wider than the column is a 422, not a MySQL DataError 500."""
+    resp = client.post("/oauth/register", json={
+        "client_name": "x" * 257,
+        "redirect_uris": ["https://example.com/callback"],
+    })
+    assert resp.status_code == 422
+
+
+def test_register_client_accepts_name_at_column_width(client):
+    resp = client.post("/oauth/register", json={
+        "client_name": "x" * 256,
+        "redirect_uris": ["https://example.com/callback"],
+    })
+    assert resp.status_code == 200
