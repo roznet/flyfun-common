@@ -36,7 +36,7 @@ from urllib.parse import urlencode, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from flyfun_common.auth.config import (
@@ -66,8 +66,14 @@ APPLE_PRIVATE_RELAY_SUFFIX = "@privaterelay.appleid.com"
 
 # Permissive RFC-ish check -- catches obvious garbage without pulling in
 # email-validator. Real-world deliverability is what enforces uniqueness;
-# we only normalize and case-fold.
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# we only normalize and case-fold. Domain labels exclude "." so the match is
+# linear: the old `[^@\s]+\.[^@\s]+` backtracked quadratically, and one
+# anonymous ~1 MB request stalled the (single-worker) event loop for minutes
+# (security audit 2026-10-H3). The length cap below runs first anyway.
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$")
+# RFC 5321 path limit. Enforced on the request bodies (before any validator)
+# and again in _validate_email for direct callers.
+EMAIL_MAX_LENGTH = 254
 
 
 SendMagicLinkEmail = Callable[[str, str, str, "str | None"], None]
@@ -213,6 +219,8 @@ def purge_expired_magic_link_tokens(
 
 def _validate_email(value: str) -> str:
     value = value.strip()
+    if len(value) > EMAIL_MAX_LENGTH:
+        raise ValueError("not a valid email address")
     # ASCII only: accented/IDN look-alikes (`gmäil.com`) compare equal to
     # their ASCII originals under MySQL's accent-insensitive collations, and
     # the link is mailed to the address as typed.
@@ -222,7 +230,7 @@ def _validate_email(value: str) -> str:
 
 
 class MagicLinkRequestBody(BaseModel):
-    email: str
+    email: str = Field(max_length=EMAIL_MAX_LENGTH)
     platform: str | None = None
     next: str | None = None
 
@@ -238,7 +246,7 @@ class MagicLinkConsumeBody(BaseModel):
 
 
 class MagicLinkConsumeCodeBody(BaseModel):
-    email: str
+    email: str = Field(max_length=EMAIL_MAX_LENGTH)
     code: str
 
     @field_validator("email")

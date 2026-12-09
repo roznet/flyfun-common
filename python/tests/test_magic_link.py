@@ -127,6 +127,44 @@ def test_non_ascii_or_control_email_rejected(dev_env, email, path):
     assert sent == []
 
 
+
+@pytest.mark.parametrize("path", ["/auth/magic-link/request", "/auth/magic-link/consume-code"])
+def test_oversized_email_rejected_fast(dev_env, path):
+    """Security audit 2026-10-H3: the old regex was quadratic on this shape,
+    and one ~1 MB body froze the single worker. Over 254 chars is refused
+    before any validator runs; the regex itself is linear too."""
+    import time
+
+    sent = []
+    client = TestClient(_build_app(send_callback=lambda *a, **k: sent.append(a)))
+    payload = "a@" + "." * 500_000 + "@"
+    start = time.monotonic()
+    resp = client.post(path, json={"email": payload, "code": "000000"})
+    assert resp.status_code == 422
+    assert time.monotonic() - start < 2
+    assert sent == []
+    resp = client.post(path, json={"email": "a" * 243 + "@example.com", "code": "000000"})
+    assert resp.status_code == 422  # 255 chars
+
+
+def test_email_regex_linear_and_still_permissive():
+    import time
+
+    from flyfun_common.auth.magic_link import _EMAIL_RE, _validate_email
+
+    for n in (20_000, 200_000):
+        start = time.monotonic()
+        assert not _EMAIL_RE.match("a@" + "." * n + "@")
+        assert not _EMAIL_RE.match("a@b" + ".b" * n + "@")
+        assert time.monotonic() - start < 0.5
+    for ok in ("a@b.co", "first.last+tag@sub.example.co.uk", "a_b@x.io", "a" * 64 + "@example.com"):
+        assert _validate_email(ok) == ok
+    for bad in ("a@b", "a@.b.c", "a@b..c", "a@b.c.", "a b@c.d", "@b.c", "a@b@c.d"):
+        with pytest.raises(ValueError):
+            _validate_email(bad)
+    with pytest.raises(ValueError):
+        _validate_email("a" * 243 + "@example.com")
+
 def test_request_503_when_no_callback(dev_env):
     # Endpoint is only mounted when callback is wired, so the 503 path
     # is exercised by mounting with a callback and then forcing it None
