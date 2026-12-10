@@ -60,13 +60,18 @@ from sqlalchemy.orm import Session
 from flyfun_common.auth.config import (
     get_allowed_callback_schemes,
     get_jwt_secret,
-    is_dev_mode,
+    public_url_for,
 )
 from flyfun_common.auth.jwt_utils import JWT_ALGORITHM
 from flyfun_common.auth.router import _is_safe_relative_path
 from flyfun_common.credentials import load_encrypted_creds, save_encrypted_creds
 from flyfun_common.encryption import decrypt, encrypt
-from flyfun_common.db.deps import current_user_id, get_db, optional_user_id
+from flyfun_common.db.deps import (
+    current_user_id,
+    get_db,
+    optional_first_party_user_id,
+    require_first_party_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -208,20 +213,20 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
         GET  /auth/callback/autorouter     – handle redirect back from Autorouter
         GET  /autorouter/status            – check if user has linked account
         POST /autorouter/unlink            – remove stored token
+
+    Linking and unlinking need a signed-in session (cookie or app JWT); an
+    API token can only read the link status.
     """
     router = APIRouter(tags=["autorouter"])
 
     def _callback_redirect_uri(request: Request) -> str:
-        redirect_uri = str(request.url_for("autorouter_callback"))
-        if not is_dev_mode():
-            redirect_uri = redirect_uri.replace("http://", "https://")
-        return redirect_uri
+        return public_url_for(request, "autorouter_callback")
 
     @router.post("/autorouter/link-ticket")
     async def link_ticket(
         body: LinkTicketRequest,
         request: Request,
-        user_id: str = Depends(current_user_id),
+        user_id: str = Depends(require_first_party_session),
     ):
         """Return a short-lived URL a native app opens to start linking.
 
@@ -238,9 +243,7 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
             raise HTTPException(status_code=400, detail="Invalid URL scheme")
 
         ticket = create_link_ticket(user_id, body.scheme, get_jwt_secret())
-        url = str(request.url_for("autorouter_link").include_query_params(ticket=ticket))
-        if not is_dev_mode():
-            url = url.replace("http://", "https://")
+        url = public_url_for(request, "autorouter_link") + "?" + urlencode({"ticket": ticket})
         return {"url": url, "expires_in": LINK_TICKET_TTL_SECONDS}
 
     @router.get("/autorouter/link", name="autorouter_link")
@@ -248,7 +251,7 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
         request: Request,
         ticket: str | None = None,
         next: str | None = None,
-        cookie_user_id: str | None = Depends(optional_user_id),
+        cookie_user_id: str | None = Depends(optional_first_party_user_id),
     ):
         """Redirect the user to Autorouter's authorization page.
 
@@ -403,7 +406,7 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
     @router.post("/autorouter/link-complete")
     async def link_complete(
         body: LinkCompleteRequest,
-        user_id: str = Depends(current_user_id),
+        user_id: str = Depends(require_first_party_session),
         db: Session = Depends(get_db, scope="function"),
     ):
         """Store the Autorouter token from an app callback's code.
@@ -442,7 +445,7 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
 
     @router.post("/autorouter/unlink")
     async def unlink(
-        user_id: str = Depends(current_user_id),
+        user_id: str = Depends(require_first_party_session),
         db: Session = Depends(get_db, scope="function"),
     ):
         """Remove stored Autorouter credentials."""

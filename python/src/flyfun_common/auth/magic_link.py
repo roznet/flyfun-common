@@ -41,8 +41,9 @@ from sqlalchemy.orm import Session
 
 from flyfun_common.auth.config import (
     COOKIE_NAME,
+    PublicBaseUrlMissing,
+    email_url_for,
     get_jwt_secret,
-    is_dev_mode,
 )
 from flyfun_common.auth.client_ip import client_ip as _client_ip
 from flyfun_common.auth.jwt_utils import create_token
@@ -124,9 +125,9 @@ def _is_safe_relative_path(value: str | None) -> bool:
 
 
 def _build_verify_link(request: Request, token: str, next_path: str | None) -> str:
-    base = str(request.url_for("magic_link_verify"))
-    if not is_dev_mode():
-        base = base.replace("http://", "https://")
+    """The emailed link: on ``PUBLIC_BASE_URL``, never the request's Host
+    (required in production, see ``config.email_url_for``)."""
+    base = email_url_for(request, "magic_link_verify")
     params = {"token": token}
     if next_path and _is_safe_relative_path(next_path):
         params["next"] = next_path
@@ -293,6 +294,17 @@ def build_magic_link_router(
             )
 
         ip = _client_ip(request)
+
+        # Build the link's base before anything is stored or sent: without a
+        # configured public URL in production there is no safe link to mail.
+        try:
+            _build_verify_link(request, "probe", None)
+        except PublicBaseUrlMissing:
+            logger.error("Magic-link request refused: PUBLIC_BASE_URL is not set")
+            raise HTTPException(
+                status_code=503,
+                detail="Email sign-in is not configured on this server",
+            )
 
         # Rate-limit checks deliberately run before the side effect. We
         # return 429 to make the limit observable for the requester; the

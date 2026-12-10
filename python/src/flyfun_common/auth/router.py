@@ -34,6 +34,13 @@ from flyfun_common.auth.config import (
     get_jwt_secret,
     get_session_cookie_attrs,
     is_dev_mode,
+    native_pkce_required,
+    public_url_for,
+)
+from flyfun_common.auth.oauth_resume import (
+    clear_oauth_next,
+    peek_oauth_next,
+    pop_oauth_next,
 )
 from flyfun_common.auth.jwt_utils import (
     create_exchange_code,
@@ -48,7 +55,11 @@ from flyfun_common.auth.signup_guard import (
     record_new_account,
 )
 from flyfun_common.auth.users import normalize_email, users_with_email
-from flyfun_common.db.deps import current_user_id, get_db
+from flyfun_common.db.deps import (
+    current_user_id,
+    get_db,
+    require_first_party_session,
+)
 from flyfun_common.db.models import (
     ApiTokenRow,
     MagicLinkTokenRow,
@@ -403,17 +414,32 @@ def create_auth_router(
             or not _PKCE_CHALLENGE_RE.fullmatch(code_challenge)
         ):
             raise HTTPException(status_code=400, detail="Invalid code_challenge")
+        if platform == "ios" and not code_challenge:
+            # Without PKCE the code in the callback URL is redeemable by
+            # whichever app receives it. Older app builds send none, so this
+            # is enforced only once NATIVE_SIGNIN_REQUIRE_PKCE is set.
+            if native_pkce_required():
+                raise HTTPException(
+                    status_code=400,
+                    detail="Native sign-in needs PKCE; please update the app",
+                )
+            logger.info("Native sign-in without PKCE (scheme=%s)", scheme)
 
         client = _get_oauth_client(provider)
-        redirect_uri = request.url_for("callback", provider=provider)
-        if not is_dev_mode():
-            redirect_uri = str(redirect_uri).replace("http://", "https://")
+        redirect_uri = public_url_for(request, "callback", provider=provider)
         # Every sign-in starts from a clean slate: keys left by an abandoned
         # one (e.g. a native sign-in started in an Android Custom Tab, which
         # shares the browser's cookie jar) must never steer the next one, or a
         # later web sign-in would be sent to the app's scheme.
         for key in _LOGIN_SESSION_KEYS:
             request.session.pop(key, None)
+        # A pending OAuth authorize request survives only into a plain, fresh
+        # web sign-in: not a native one, not one heading for an explicit
+        # ``next``, and not once it has gone stale.
+        if platform == "ios" or next:
+            clear_oauth_next(request.session)
+        else:
+            peek_oauth_next(request.session)
         if platform:
             request.session["oauth_platform"] = platform
         if scheme:
@@ -489,6 +515,8 @@ def create_auth_router(
         platform = request.session.pop("oauth_platform", None)
         # iOS flow doesn't honor post-login redirect — the app owns navigation.
         post_login_redirect = request.session.pop("post_login_redirect", None)
+        # Consumed by this sign-in whatever happens next.
+        oauth_next = pop_oauth_next(request.session)
         if platform == "ios":
             # Auth-code flow: hand back a short-TTL signed CODE bound to `state`
             # (and to the PKCE challenge when the app sent one), never the
@@ -514,9 +542,9 @@ def create_auth_router(
             user.id, user.email, user.display_name, get_jwt_secret()
         )
 
-        # Resume OAuth authorize flow if we were redirected here from /oauth/authorize
-        oauth_next = request.session.pop("oauth_next", None)
-        if oauth_next and urlparse(oauth_next).path.startswith("/oauth/"):
+        # Resume OAuth authorize flow if we were redirected here from
+        # /oauth/authorize (a same-origin path, fresh; see oauth_resume).
+        if oauth_next and _is_safe_relative_path(oauth_next):
             response = RedirectResponse(url=oauth_next, status_code=302)
             _set_session_cookie(response, jwt_token)
             return response
@@ -664,22 +692,31 @@ def create_auth_router(
 
     @router.post("/logout-all")
     async def logout_all(
-        user_id: str = Depends(current_user_id),
+        user_id: str = Depends(require_first_party_session),
         db: Session = Depends(get_db, scope="function"),
     ):
-        """Revoke every outstanding session for the caller.
+        """Revoke every outstanding session and token for the caller.
 
         Bumps the user's session-epoch (``tokens_valid_after``) so all
         previously-issued JWTs are rejected on next use — including ones a
         thief may have copied and kept rolling forward via the sliding
-        refresh. Unlike ``/logout`` (which only clears the caller's cookie),
-        this affects every device. The user simply signs in again to get a
-        fresh token issued after the new epoch.
+        refresh — and revokes every OAuth grant (refresh and access tokens)
+        and ``ff_`` API token. Unlike ``/logout`` (which only clears the
+        caller's cookie), this affects every device and connected app. The
+        user simply signs in again to get a fresh token issued after the new
+        epoch. Needs a signed-in session, not an API token.
         """
+        from flyfun_common.tokens import revoke_user_credentials
+
         user = db.get(UserRow, user_id)
         if user is None:
             raise HTTPException(status_code=401, detail="User not found")
         user.tokens_valid_after = datetime.now(timezone.utc)
+        counts = revoke_user_credentials(db, user_id)
+        logger.info(
+            "logout-all for user %s: revoked %d access, %d refresh tokens",
+            user_id, counts["access_tokens"], counts["refresh_tokens"],
+        )
         db.flush()
         response = RedirectResponse(url="/login.html", status_code=302)
         response.delete_cookie(COOKIE_NAME, path="/", domain=get_cookie_domain())
@@ -701,9 +738,12 @@ def create_auth_router(
 
     @router.delete("/account", status_code=204)
     async def delete_account(
-        user_id: str = Depends(current_user_id), db: Session = Depends(get_db, scope="function")
+        user_id: str = Depends(require_first_party_session),
+        db: Session = Depends(get_db, scope="function"),
     ):
         """Delete the authenticated user's account and all associated data.
+
+        Needs a signed-in session (cookie or app JWT), not an API token.
 
         The on_delete_user callback is called first so apps can clean up their
         own data.  If the callback raises, the entire transaction is rolled back

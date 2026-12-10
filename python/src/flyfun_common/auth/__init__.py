@@ -8,6 +8,10 @@ from flyfun_common.auth.config import (
     get_jwt_secret,
     get_registered_providers,
     create_oauth,
+    email_url_for,
+    get_public_base_url,
+    native_pkce_required,
+    public_url_for,
 )
 from flyfun_common.auth.jwt_utils import (
     create_token,
@@ -21,6 +25,7 @@ from flyfun_common.auth.middleware import (
     SlidingSessionMiddleware,
     mark_session_authenticated,
 )
+from flyfun_common.auth.origin import OriginCheckMiddleware
 from flyfun_common.auth.router import create_auth_router
 from flyfun_common.auth.signup_guard import (
     SignupActivity,
@@ -37,6 +42,11 @@ __all__ = [
     "get_jwt_secret",
     "get_registered_providers",
     "create_oauth",
+    "email_url_for",
+    "get_public_base_url",
+    "native_pkce_required",
+    "public_url_for",
+    "OriginCheckMiddleware",
     "create_token",
     "decode_token",
     "get_jwt_cookie_max_age",

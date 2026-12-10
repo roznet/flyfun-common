@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from urllib.parse import urlparse
 
 from authlib.integrations.starlette_client import OAuth
 
@@ -55,6 +56,77 @@ def is_dev_mode() -> bool:
         f"{sorted(e for e in _DEV_ENVIRONMENTS if e)}. Refusing to start to "
         "avoid silently enabling the dev auth bypass."
     )
+
+
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def native_pkce_required() -> bool:
+    """Whether native (``platform=ios``) sign-in must carry a PKCE challenge.
+
+    Off by default (``NATIVE_SIGNIN_REQUIRE_PKCE``) so installed app builds
+    that predate PKCE keep signing in; such sign-ins are logged instead. Turn
+    it on once every supported app version sends ``code_challenge``.
+    """
+    return os.environ.get("NATIVE_SIGNIN_REQUIRE_PKCE", "").strip().lower() in _TRUTHY
+
+
+def get_public_base_url() -> str | None:
+    """The app's public origin from ``PUBLIC_BASE_URL``, without a trailing slash.
+
+    Links that leave the request (emails, OAuth ``redirect_uri``s) are built
+    from it rather than from the request's ``Host`` header, which is only as
+    trustworthy as the proxy in front of the app. ``None`` when unset. In
+    production the value must be an ``https://`` origin with no path.
+    """
+    raw = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.netloc
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(f"PUBLIC_BASE_URL must be an origin like https://host, got {raw!r}")
+    if parsed.scheme != "https" and not is_dev_mode():
+        raise ValueError("PUBLIC_BASE_URL must use https in production")
+    return raw
+
+
+def public_url_for(request, name: str, **path_params) -> str:
+    """Absolute URL of route ``name``, on ``PUBLIC_BASE_URL`` when it is set.
+
+    Without ``PUBLIC_BASE_URL`` this falls back to the request's own URL,
+    upgraded to https outside dev mode (the previous behaviour). Use
+    ``email_url_for`` for links that are mailed.
+    """
+    base = get_public_base_url()
+    if base:
+        return base + str(request.app.url_path_for(name, **path_params))
+    url = str(request.url_for(name, **path_params))
+    if not is_dev_mode():
+        url = url.replace("http://", "https://", 1)
+    return url
+
+
+class PublicBaseUrlMissing(RuntimeError):
+    """Raised when a mailed link is needed in production without PUBLIC_BASE_URL."""
+
+
+def email_url_for(request, name: str, **path_params) -> str:
+    """Absolute URL of route ``name`` for a link that is sent by email.
+
+    Production requires ``PUBLIC_BASE_URL``: a mailed link must never take
+    its host from the request. Dev mode falls back to the request URL.
+    """
+    if get_public_base_url() is None and not is_dev_mode():
+        raise PublicBaseUrlMissing(
+            "PUBLIC_BASE_URL must be set in production to build emailed links"
+        )
+    return public_url_for(request, name, **path_params)
 
 
 def get_cookie_domain() -> str | None:

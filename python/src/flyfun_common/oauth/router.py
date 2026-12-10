@@ -17,12 +17,17 @@ from urllib.parse import quote, unquote_plus, urlencode, urlparse
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from flyfun_common.admin import generate_api_token, hash_token
 from flyfun_common.auth.config import is_dev_mode
-from flyfun_common.db.deps import get_db, optional_user_id
+from flyfun_common.auth.oauth_resume import clear_oauth_next, stash_oauth_next
+from flyfun_common.db.deps import (
+    get_db,
+    issued_before_epoch,
+    optional_first_party_user_id,
+)
 from flyfun_common.db.models import ApiTokenRow, UserRow
 from flyfun_common.oauth.models import (
     OAuthAuthorizationCodeRow,
@@ -34,6 +39,11 @@ from flyfun_common.oauth.pkce import verify_pkce_s256
 logger = logging.getLogger(__name__)
 
 _CODE_LIFETIME = timedelta(minutes=10)
+# A refresh token presented again after it was rotated is refused. If the
+# rotation is older than this, the token is treated as stolen and every token
+# of that client for that user is revoked; within it, the repeat is taken for
+# a client's retry or a concurrent refresh and only refused.
+REFRESH_REUSE_GRACE = timedelta(seconds=60)
 
 
 # --- Request / response models ---
@@ -194,12 +204,30 @@ def _consent_fingerprint(
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _redirect_target_label(redirect_uri: str) -> str:
+    """Where approving sends the user: the host, or the app scheme."""
+    parsed = urlparse(redirect_uri)
+    if parsed.scheme in ("http", "https"):
+        return parsed.hostname or redirect_uri
+    return f"{parsed.scheme}:// (an app on your device)"
+
+
+def _host_is_trusted(redirect_uri: str, trusted_hosts: frozenset[str]) -> bool:
+    parsed = urlparse(redirect_uri)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    return any(host == t or host.endswith("." + t) for t in trusted_hosts)
+
+
 def _render_consent_page(
     *,
     app_name: str,
     client_name: str,
     user_email: str,
     permissions: list[str],
+    redirect_target: str,
+    verified: bool,
     # Hidden form fields for the POST
     client_id: str,
     redirect_uri: str,
@@ -214,6 +242,16 @@ def _render_consent_page(
     client_name = html_escape(client_name)
     user_email = html_escape(user_email)
     app_name = html_escape(app_name)
+    redirect_target = html_escape(redirect_target)
+    unverified_note = (
+        ""
+        if verified
+        else (
+            '<p class="warn"><strong>Unverified app.</strong> Its name was chosen by '
+            f"whoever registered it, not checked by {app_name}. Only continue if you "
+            "started connecting this app yourself.</p>"
+        )
+    )
 
     permission_items = "\n".join(
         f'<li>{html_escape(p)}</li>' for p in permissions
@@ -258,12 +296,16 @@ def _render_consent_page(
   .approve:hover {{ background: #1d4ed8; }}
   .deny {{ background: #e5e7eb; color: #333; }}
   .deny:hover {{ background: #d1d5db; }}
+  .target {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }}
+  .warn {{ background: #fef3c7; color: #78350f; border-radius: 6px; padding: 8px 12px; }}
 </style>
 </head>
 <body>
 <div class="card">
   <h1>{app_name}</h1>
   <p><span class="client">{client_name}</span> wants to access your account.</p>
+  <p>Approving sends you to <span class="target">{redirect_target}</span>.</p>
+  {unverified_note}
   <p>This will allow the app to:</p>
   <ul>
     {permission_items}
@@ -295,6 +337,7 @@ def create_oauth_router(
     refresh_token_days: int = 90,
     register_rate_per_hour: int = 5,
     register_global_per_hour: int = 50,
+    trusted_redirect_hosts: list[str] | tuple[str, ...] | frozenset[str] = (),
 ) -> APIRouter:
     """Create and return a FastAPI router implementing OAuth 2.1 for MCP clients.
 
@@ -319,7 +362,17 @@ def create_oauth_router(
     Client Registration (RFC 7591 keeps registration open, but unbounded it is a
     DB-spam / consent-phishing-client factory): a per-IP and a global sliding
     window over the last hour, both skipped in dev mode.
+
+    ``trusted_redirect_hosts`` lists the https hosts (a subdomain matches too)
+    of clients the operator vouches for, e.g. ``claude.ai``. The consent page
+    always shows where approving redirects to; for any other redirect it also
+    labels the client as unverified, since its name is self-chosen at
+    registration.
+
+    The consent screen and its approval need a signed-in session: an API
+    token (``ff_``, including one this server issued) cannot approve a client.
     """
+    trusted_hosts = frozenset(h.strip().lower() for h in trusted_redirect_hosts if h.strip())
 
     if scopes is None:
         scopes = {
@@ -473,13 +526,14 @@ def create_oauth_router(
         if redirect_uri not in allowed_uris:
             raise HTTPException(status_code=400, detail="redirect_uri not registered")
 
-        # Check authentication
-        user_id = optional_user_id(request, db)
+        # Check authentication: a signed-in session, never an API token.
+        user_id = optional_first_party_user_id(request, db)
         if user_id is None:
-            # Store the full authorize URL in session so we can resume after login
-            authorize_url = str(request.url)
-            request.session["oauth_next"] = authorize_url
+            # Remember this request (path and query, short-lived) so sign-in
+            # resumes it.
+            stash_oauth_next(request.session, str(request.url))
             return RedirectResponse(url=login_path, status_code=302)
+        clear_oauth_next(request.session)
 
         # Resolve + validate scope. An omitted scope falls back to
         # ``default_scope`` (None by default → required, never a silent grant).
@@ -514,6 +568,8 @@ def create_oauth_router(
             client_name=client.client_name or client_id,
             user_email=user_email,
             permissions=_permissions_for(requested_scopes),
+            redirect_target=_redirect_target_label(redirect_uri),
+            verified=_host_is_trusted(redirect_uri, trusted_hosts),
             client_id=client_id,
             redirect_uri=redirect_uri,
             code_challenge=code_challenge,
@@ -536,8 +592,8 @@ def create_oauth_router(
         csrf_token: str = Form(...),
         db: Session = Depends(get_db, scope="function"),
     ):
-        # Must be authenticated
-        user_id = optional_user_id(request, db)
+        # Must be signed in (a session, not an API token)
+        user_id = optional_first_party_user_id(request, db)
         if user_id is None:
             raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -756,8 +812,22 @@ def _handle_authorization_code(
                 status_code=400,
             )
 
-    # Mark code as used
-    auth_code.used = True
+    if not _account_usable(db, auth_code.user_id):
+        return _invalid_grant("Account unavailable")
+
+    # Redeem atomically: of two concurrent requests with the same code, only
+    # the one whose UPDATE flips ``used`` issues tokens.
+    redeemed = db.execute(
+        update(OAuthAuthorizationCodeRow)
+        .where(
+            OAuthAuthorizationCodeRow.code == auth_code.code,
+            OAuthAuthorizationCodeRow.used == False,  # noqa: E712
+        )
+        .values(used=True)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if redeemed != 1:
+        return _invalid_grant("Authorization code already used")
 
     # Issue access token
     access_token = generate_api_token()
@@ -803,6 +873,70 @@ def _handle_authorization_code(
     })
 
 
+def _invalid_grant(description: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": "invalid_grant", "error_description": description},
+        status_code=400,
+    )
+
+
+def _account_usable(db: Session, user_id: str) -> bool:
+    """The user exists and is approved. Dev mode tolerates a missing row, as
+    ``current_user_id`` does."""
+    user = db.get(UserRow, user_id)
+    if user is None:
+        return is_dev_mode()
+    return bool(user.approved)
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _revoke_refresh_token(db: Session, rt: OAuthRefreshTokenRow) -> None:
+    db.execute(
+        update(OAuthRefreshTokenRow)
+        .where(OAuthRefreshTokenRow.id == rt.id)
+        .values(revoked=True)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _handle_reused_refresh_token(
+    db: Session, rt: OAuthRefreshTokenRow, now: datetime
+) -> JSONResponse:
+    """A revoked refresh token came back. Refuse it; if it was rotated more
+    than ``REFRESH_REUSE_GRACE`` ago (or revoked outright), also revoke every
+    token this client holds for this user, since one copy of the chain is
+    in the wrong hands."""
+    successor = (
+        db.query(OAuthRefreshTokenRow)
+        .filter(
+            OAuthRefreshTokenRow.user_id == rt.user_id,
+            OAuthRefreshTokenRow.client_id == rt.client_id,
+            OAuthRefreshTokenRow.id > rt.id,
+        )
+        .order_by(OAuthRefreshTokenRow.id.asc())
+        .first()
+    )
+    recent_rotation = (
+        successor is not None
+        and successor.created_at is not None
+        and now - _aware(successor.created_at) <= REFRESH_REUSE_GRACE
+    )
+    if not recent_rotation:
+        from flyfun_common.tokens import revoke_oauth_grant
+
+        counts = revoke_oauth_grant(db, rt.user_id, rt.client_id)
+        logger.warning(
+            "Revoked refresh token reused for client %s user %s; "
+            "revoked the grant (%d refresh, %d access)",
+            rt.client_id, rt.user_id,
+            counts["refresh_tokens"], counts["access_tokens"],
+        )
+    return _invalid_grant("Invalid refresh token")
+
+
 def _handle_refresh_token(
     db: Session,
     client: OAuthClientRow,
@@ -816,46 +950,62 @@ def _handle_refresh_token(
             status_code=400,
         )
 
+    now = datetime.now(timezone.utc)
     rt_hash = hash_token(refresh_token_str)
     rt = (
         db.query(OAuthRefreshTokenRow)
         .filter(OAuthRefreshTokenRow.token_hash == rt_hash)
         .first()
     )
-    if not rt or rt.revoked:
-        return JSONResponse(
-            {"error": "invalid_grant", "error_description": "Invalid refresh token"},
-            status_code=400,
-        )
-    if rt.expires_at:
-        exp = rt.expires_at
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        if exp <= datetime.now(timezone.utc):
-            return JSONResponse(
-                {"error": "invalid_grant", "error_description": "Refresh token expired"},
-                status_code=400,
-            )
+    if not rt:
+        return _invalid_grant("Invalid refresh token")
     if rt.client_id != client.id:
-        return JSONResponse(
-            {"error": "invalid_grant", "error_description": "Client mismatch"},
-            status_code=400,
-        )
+        return _invalid_grant("Client mismatch")
+    if rt.revoked:
+        return _handle_reused_refresh_token(db, rt, now)
+    if rt.expires_at and _aware(rt.expires_at) <= now:
+        return _invalid_grant("Refresh token expired")
 
-    # Revoke old access token
+    # The account must still be usable, and the grant must postdate the
+    # user's session epoch ("log out everywhere").
+    if not _account_usable(db, rt.user_id):
+        return _invalid_grant("Account unavailable")
+    user = db.get(UserRow, rt.user_id)
+    if user is not None and issued_before_epoch(user, rt.created_at):
+        _revoke_refresh_token(db, rt)
+        return _invalid_grant("Refresh token revoked")
+
+    # The access token issued with this refresh token: revoking it (the user
+    # disconnecting the app) ends the grant. Rotation revokes both together,
+    # so a live refresh token with a revoked access token was revoked on
+    # purpose.
     old_at = (
         db.query(ApiTokenRow)
         .filter(ApiTokenRow.token_hash == rt.access_token_hash)
         .first()
     )
-    if old_at:
-        old_at.revoked = True
+    if old_at is None or old_at.revoked or old_at.user_id != rt.user_id:
+        _revoke_refresh_token(db, rt)
+        return _invalid_grant("Refresh token revoked")
 
-    # Revoke old refresh token
-    rt.revoked = True
+    # Redeem atomically: of two concurrent refreshes with the same token, only
+    # the one whose UPDATE flips ``revoked`` gets new tokens.
+    redeemed = db.execute(
+        update(OAuthRefreshTokenRow)
+        .where(
+            OAuthRefreshTokenRow.id == rt.id,
+            OAuthRefreshTokenRow.revoked == False,  # noqa: E712
+        )
+        .values(revoked=True)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if redeemed != 1:
+        return _invalid_grant("Invalid refresh token")
+
+    # Revoke old access token
+    old_at.revoked = True
 
     # Issue new access token
-    now = datetime.now(timezone.utc)
     access_token = generate_api_token()
     access_hash = hash_token(access_token)
     expires_at = now + timedelta(days=token_expiry_days)
@@ -881,6 +1031,7 @@ def _handle_refresh_token(
             user_id=rt.user_id,
             access_token_hash=access_hash,
             scope=rt.scope,
+            created_at=now,
             expires_at=now + timedelta(days=refresh_token_days),
         )
     )

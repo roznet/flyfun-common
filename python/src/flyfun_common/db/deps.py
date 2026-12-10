@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Generator
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 
 import jwt
 from fastapi import Depends, HTTPException, Request
@@ -74,6 +75,17 @@ def register_broad_scope(scope: str) -> None:
     already promises full account access.
     """
     _BROAD_SCOPES.add(scope)
+
+
+def unregister_broad_scope(scope: str) -> None:
+    """Make ``scope`` limited: it then reaches only the endpoints registered
+    for it with ``register_scope_paths`` (default-deny), like any other scope.
+
+    Use it to turn ``mcp`` into an allowlist once the app has registered the
+    paths its connector needs. Even while broad, a scoped token never passes
+    ``require_first_party_session``.
+    """
+    _BROAD_SCOPES.discard(scope)
 
 
 def _enforce_scope(request: Request, scope: str | None) -> None:
@@ -195,6 +207,12 @@ def _authenticate_bearer_token(token: str, db: Session) -> tuple[str, str | None
     ``scope`` is the space-delimited OAuth scope stored on the token, or
     ``None`` for unscoped (manually-created / legacy / pre-scope) tokens.
     """
+    row = _authenticate_api_token_row(token, db)
+    return row.user_id, row.scope
+
+
+def _authenticate_api_token_row(token: str, db: Session) -> ApiTokenRow:
+    """Validate a hashed API token and return its row (401 when unusable)."""
     if not _is_api_token(token):
         raise HTTPException(status_code=401, detail="Invalid token format")
 
@@ -216,7 +234,7 @@ def _authenticate_bearer_token(token: str, db: Session) -> tuple[str, str | None
             raise HTTPException(status_code=401, detail="Token expired")
 
     _touch_token_last_used(db, token_hash)
-    return row.user_id, row.scope
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +321,61 @@ def _touch_token_last_used(db: Session, token_hash: str) -> None:
             logger.warning("api_tokens.last_used_at stamp failed", exc_info=True)
 
 
+class _Credential(NamedTuple):
+    """What authenticated a request.
+
+    ``kind`` is ``"dev"``, ``"cookie"``, ``"jwt"`` (Bearer session JWT) or
+    ``"api_token"`` (``ff_`` token: manual, agent or OAuth-issued).
+    ``token_created_at`` is set for ``api_token`` only, for the session-epoch
+    check.
+    """
+
+    user_id: str
+    token_iat: int | None
+    scope: str | None
+    kind: str
+    token_created_at: datetime | None = None
+
+    @property
+    def first_party(self) -> bool:
+        """A signed-in session (or dev mode), not a delegated API token."""
+        return self.kind != "api_token"
+
+
+def _resolve_credential(request: Request, db: Session) -> _Credential:
+    """Authenticate the request's credential (see ``_decode_user_id``)."""
+    if is_dev_mode():
+        return _Credential(DEV_USER_ID, None, None, "dev")
+
+    secret = get_jwt_secret()
+
+    cookie = request.cookies.get(COOKIE_NAME)
+    if cookie:
+        try:
+            payload = decode_token(cookie, secret)
+            return _Credential(payload["sub"], payload.get("iat"), None, "cookie")
+        except jwt.ExpiredSignatureError:
+            raise HTTPException(status_code=401, detail="Session expired")
+        except (jwt.InvalidTokenError, KeyError):
+            raise HTTPException(status_code=401, detail="Invalid session")
+
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.startswith("Bearer "):
+        bearer_token = auth_header[7:]
+        if not _is_api_token(bearer_token):
+            try:
+                payload = decode_token(bearer_token, secret)
+                return _Credential(payload["sub"], payload.get("iat"), None, "jwt")
+            except jwt.ExpiredSignatureError:
+                raise HTTPException(status_code=401, detail="Token expired")
+            except (jwt.InvalidTokenError, KeyError):
+                raise HTTPException(status_code=401, detail="Invalid token")
+        row = _authenticate_api_token_row(bearer_token, db)
+        return _Credential(row.user_id, None, row.scope, "api_token", row.created_at)
+
+    raise HTTPException(status_code=401, detail="Not authenticated")
+
+
 def _decode_user_id(
     request: Request, db: Session
 ) -> tuple[str, int | None, str | None]:
@@ -318,38 +391,8 @@ def _decode_user_id(
 
     Priority: dev mode → cookie → Bearer (JWT or API token).
     """
-    if is_dev_mode():
-        return DEV_USER_ID, None, None
-
-    secret = get_jwt_secret()
-
-    # Try JWT cookie
-    cookie = request.cookies.get(COOKIE_NAME)
-    if cookie:
-        try:
-            payload = decode_token(cookie, secret)
-            return payload["sub"], payload.get("iat"), None
-        except jwt.ExpiredSignatureError:
-            raise HTTPException(status_code=401, detail="Session expired")
-        except (jwt.InvalidTokenError, KeyError):
-            raise HTTPException(status_code=401, detail="Invalid session")
-
-    # Try Bearer token
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.startswith("Bearer "):
-        bearer_token = auth_header[7:]
-        if not _is_api_token(bearer_token):
-            try:
-                payload = decode_token(bearer_token, secret)
-                return payload["sub"], payload.get("iat"), None
-            except jwt.ExpiredSignatureError:
-                raise HTTPException(status_code=401, detail="Token expired")
-            except (jwt.InvalidTokenError, KeyError):
-                raise HTTPException(status_code=401, detail="Invalid token")
-        user_id, scope = _authenticate_bearer_token(bearer_token, db)
-        return user_id, None, scope
-
-    raise HTTPException(status_code=401, detail="Not authenticated")
+    cred = _resolve_credential(request, db)
+    return cred.user_id, cred.token_iat, cred.scope
 
 
 def _is_session_revoked(user: UserRow, token_iat: int | None) -> bool:
@@ -361,6 +404,38 @@ def _is_session_revoked(user: UserRow, token_iat: int | None) -> bool:
     if valid_after.tzinfo is None:
         valid_after = valid_after.replace(tzinfo=timezone.utc)
     return token_iat < valid_after.timestamp()
+
+
+def issued_before_epoch(user: UserRow, issued_at: datetime | None) -> bool:
+    """True if a credential stored at ``issued_at`` predates the user's
+    session epoch (``tokens_valid_after``). Used for ``ff_`` and OAuth tokens,
+    whose rows carry a ``created_at`` instead of a JWT ``iat``."""
+    if issued_at is None or user.tokens_valid_after is None:
+        return False
+    valid_after = user.tokens_valid_after
+    if valid_after.tzinfo is None:
+        valid_after = valid_after.replace(tzinfo=timezone.utc)
+    if issued_at.tzinfo is None:
+        issued_at = issued_at.replace(tzinfo=timezone.utc)
+    # Second resolution: MySQL DATETIME without fsp truncates both values.
+    return int(issued_at.timestamp()) < int(valid_after.timestamp())
+
+
+def _credential_revoked(user: UserRow, cred: _Credential) -> bool:
+    return _is_session_revoked(user, cred.token_iat) or issued_before_epoch(
+        user, cred.token_created_at
+    )
+
+
+FIRST_PARTY_REQUIRED_DETAIL = "This action needs you to be signed in to the app"
+
+
+def _first_party_refusal() -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail=FIRST_PARTY_REQUIRED_DETAIL,
+        headers={"WWW-Authenticate": 'Bearer error="insufficient_scope"'},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -451,30 +526,81 @@ def _mark_if_session(request: Request, user_id: str, token_iat: int | None) -> N
         mark_session_authenticated(request, user_id)
 
 
+def _authenticated_user_id(
+    request: Request, db: Session, *, first_party: bool
+) -> str:
+    cred = _resolve_credential(request, db)
+    if first_party and not cred.first_party:
+        raise _first_party_refusal()
+    _enforce_scope(request, cred.scope)
+
+    if is_dev_mode():
+        return cred.user_id
+
+    user = db.query(UserRow).filter(UserRow.id == cred.user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    if not user.approved:
+        raise HTTPException(status_code=403, detail="Account suspended")
+    if _credential_revoked(user, cred):
+        raise HTTPException(
+            status_code=401, detail="Session revoked, please sign in again"
+        )
+
+    _touch_last_seen(request, db, cred.user_id, cred.token_iat)
+    _mark_if_session(request, cred.user_id, cred.token_iat)
+    return cred.user_id
+
+
 def current_user_id(
     request: Request,
     db: Session = Depends(get_db, scope="function"),
 ) -> str:
     """Return the authenticated user ID. Raises 401/403 on failure."""
-    user_id, token_iat, scope = _decode_user_id(request, db)
-    _enforce_scope(request, scope)
+    return _authenticated_user_id(request, db, first_party=False)
+
+
+def require_first_party_session(
+    request: Request,
+    db: Session = Depends(get_db, scope="function"),
+) -> str:
+    """Like ``current_user_id``, but only for a signed-in session.
+
+    Accepts the web cookie or a Bearer session JWT (the native apps), and dev
+    mode. Refuses every ``ff_`` API token with 403, whatever its scope:
+    manual tokens, agent tokens and OAuth connector tokens alike. Put it on
+    routes a delegated token must never reach: admin, minting API tokens,
+    approving OAuth clients, deleting the account, changing linked
+    credentials.
+
+    When calling it directly (not through ``Depends``), pass ``db``.
+    """
+    return _authenticated_user_id(request, db, first_party=True)
+
+
+def _optional_user_id(
+    request: Request, db: Session, *, first_party: bool
+) -> str | None:
+    try:
+        cred = _resolve_credential(request, db)
+    except HTTPException:
+        return None
+    if first_party and not cred.first_party:
+        return None
+
+    _enforce_scope(request, cred.scope)
 
     if is_dev_mode():
-        return user_id
+        return cred.user_id
 
-    user = db.query(UserRow).filter(UserRow.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
-    if not user.approved:
-        raise HTTPException(status_code=403, detail="Account suspended")
-    if _is_session_revoked(user, token_iat):
-        raise HTTPException(
-            status_code=401, detail="Session revoked, please sign in again"
-        )
+    user = db.query(UserRow).filter(UserRow.id == cred.user_id).first()
+    if not user or not user.approved:
+        return None
+    if _credential_revoked(user, cred):
+        return None
 
-    _touch_last_seen(request, db, user_id, token_iat)
-    _mark_if_session(request, user_id, token_iat)
-    return user_id
+    _mark_if_session(request, cred.user_id, cred.token_iat)
+    return cred.user_id
 
 
 def optional_user_id(
@@ -487,21 +613,13 @@ def optional_user_id(
     raises 403 ``insufficient_scope`` (it is authenticated, just not authorized) —
     only unauthenticated requests fall through to ``None``.
     """
-    try:
-        user_id, token_iat, scope = _decode_user_id(request, db)
-    except HTTPException:
-        return None
+    return _optional_user_id(request, db, first_party=False)
 
-    _enforce_scope(request, scope)
 
-    if is_dev_mode():
-        return user_id
-
-    user = db.query(UserRow).filter(UserRow.id == user_id).first()
-    if not user or not user.approved:
-        return None
-    if _is_session_revoked(user, token_iat):
-        return None
-
-    _mark_if_session(request, user_id, token_iat)
-    return user_id
+def optional_first_party_user_id(
+    request: Request,
+    db: Session = Depends(get_db, scope="function"),
+) -> str | None:
+    """``optional_user_id`` for a signed-in session only: an ``ff_`` API
+    token counts as not signed in (None)."""
+    return _optional_user_id(request, db, first_party=True)

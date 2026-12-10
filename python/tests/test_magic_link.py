@@ -38,6 +38,7 @@ def prod_env(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("JWT_SECRET", "test-prod-secret")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/prod.db")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://app.example.com")
     from flyfun_common.db.engine import reset_engine, get_engine, init_shared_db
 
     reset_engine()
@@ -776,3 +777,25 @@ def test_purge_expired_magic_link_tokens(dev_env):
         assert session.query(MagicLinkConsumeAttemptRow).count() == 0
     finally:
         session.close()
+
+
+# --- link host ----------------------------------------------------------------
+
+
+def test_emailed_link_uses_public_base_url_not_host(prod_env):
+    captured = {}
+    app = _build_app(send_callback=lambda email, link, code, ip: captured.update(link=link))
+    client = TestClient(app, base_url="https://attacker.example")
+    r = client.post("/auth/magic-link/request", json={"email": "host@x.com"})
+    assert r.status_code == 200
+    assert captured["link"].startswith("https://app.example.com/auth/verify?token=")
+
+
+def test_magic_link_refused_in_production_without_base_url(prod_env, monkeypatch):
+    monkeypatch.delenv("PUBLIC_BASE_URL")
+    sent = []
+    app = _build_app(send_callback=lambda *a: sent.append(a))
+    client = TestClient(app)
+    r = client.post("/auth/magic-link/request", json={"email": "nobase@x.com"})
+    assert r.status_code == 503
+    assert sent == []

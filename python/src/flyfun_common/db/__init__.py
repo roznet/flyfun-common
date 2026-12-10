@@ -30,7 +30,10 @@ def __getattr__(name: str):
         "optional_user_id",
         "find_request_scoped_db",
         "register_broad_scope",
+        "unregister_broad_scope",
         "register_scope_paths",
+        "require_first_party_session",
+        "optional_first_party_user_id",
         "register_passive_paths",
     ):
         from flyfun_common.db import deps
@@ -60,6 +63,9 @@ __all__ = [
     "optional_user_id",
     "find_request_scoped_db",
     "register_broad_scope",
+    "unregister_broad_scope",
     "register_scope_paths",
+    "require_first_party_session",
+    "optional_first_party_user_id",
     "register_passive_paths",
 ]
