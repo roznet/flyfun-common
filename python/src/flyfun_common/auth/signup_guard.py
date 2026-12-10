@@ -66,6 +66,8 @@ EMAIL_PROVIDER = "email"
 ALLOWED_DOMAINS_ENV = "FLYFUN_SIGNUP_ALLOWED_DOMAINS"
 ALLOWED_DOMAINS_FILE_ENV = "FLYFUN_SIGNUP_ALLOWED_DOMAINS_FILE"
 
+SIGNUP_REFUSED_HEADER = "X-Signup-Refused"
+
 REASON_IP_LIMIT = "ip_limit"
 REASON_DOMAIN_DAY = "domain_day"
 REASON_DOMAIN_WEEK = "domain_week"
@@ -314,7 +316,13 @@ def guard_new_account(
         except Exception:
             logger.warning("on_signup_refused callback failed", exc_info=True)
     status, detail = _MESSAGES[refusal.reason]
-    raise HTTPException(status_code=status, detail=detail)
+    # The header lets clients tell a signup refusal (show ``detail`` to the
+    # user) from other 400/429s on the same routes (expired link, bad code).
+    raise HTTPException(
+        status_code=status,
+        detail=detail,
+        headers={SIGNUP_REFUSED_HEADER: refusal.reason},
+    )
 
 
 def _event(provider, email, ip, outcome, *, reason=None, user_id=None) -> SignupEventRow:

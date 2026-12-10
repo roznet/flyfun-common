@@ -150,6 +150,14 @@ def test_disposable_domain_refused_with_400(db):
     assert _status(_email_signup, db, "x@mx.euploading.com", "1.1.1.2") == 400
 
 
+def test_refusal_carries_reason_header(db):
+    from flyfun_common.auth.signup_guard import SIGNUP_REFUSED_HEADER
+
+    with pytest.raises(HTTPException) as exc:
+        _email_signup(db, "x@euploading.com", "1.1.1.1")
+    assert exc.value.headers == {SIGNUP_REFUSED_HEADER: "disposable"}
+
+
 def test_oauth_signups_have_looser_ip_limit(db):
     for i in range(5):
         assert _status(_oauth_signup, db, "google", f"g{i}@gmail.com", "2.2.2.2") == 200
@@ -274,13 +282,15 @@ def test_consume_code_returns_429_and_creates_no_user(db):
         ))
         db.commit()
 
-    statuses = []
+    resps = []
     for e in ("h1@gmail.com", "h2@gmail.com", "h3@gmail.com"):
         seed(e)
-        statuses.append(client.post(
+        resps.append(client.post(
             "/auth/magic-link/consume-code", json={"email": e, "code": "123456"},
-        ).status_code)
-    assert statuses == [200, 200, 429]
+        ))
+    assert [r.status_code for r in resps] == [200, 200, 429]
+    assert resps[2].headers["X-Signup-Refused"] == "ip_limit"
+    assert "X-Signup-Refused" not in resps[0].headers
     db.expire_all()
     assert sorted(u.email for u in db.query(UserRow).all()) == ["h1@gmail.com", "h2@gmail.com"]
     # The refused row survived get_db's rollback.
