@@ -18,14 +18,17 @@ rolling-Bearer `URLSession` wrapper.
 The web sign-in (Google, or Apple via web) uses the native **authorization-code**
 pattern — the hardened H8 flow:
 
-1. The client generates a random `state` nonce.
+1. The client generates a random `state` nonce and a PKCE verifier (S256, since 0.6.18).
 2. It opens `ASWebAuthenticationSession` to `/auth/login/{provider}` with
-   `platform=ios`, the app's `scheme`, and the `state`.
+   `platform=ios`, the app's `scheme`, the `state` and the `code_challenge`.
 3. The user authenticates with the provider.
 4. The server callback redirects to `<scheme>://auth?code=<short-TTL-code>&state=<state>`
    — a one-time signed code, **never the JWT**.
-5. The client verifies the returned `state` matches, then `POST`s the code to
-   `/auth/exchange` and receives the JWT in the **response body** (never a URL).
+5. The client verifies the returned `state` matches, then `POST`s the code and
+   `code_verifier` to `/auth/exchange` and receives the JWT in the **response
+   body** (never a URL). Another app that claims the same custom scheme and
+   receives the callback cannot redeem the code without the verifier. The server
+   refuses native sign-in without PKCE once `NATIVE_SIGNIN_REQUIRE_PKCE` is set.
 6. The JWT is stored in the Keychain (device-bound) and attached to all API calls.
 
 The bearer JWT is valid for 7 days but **rolls automatically**: authenticated

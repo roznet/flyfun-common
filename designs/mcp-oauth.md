@@ -185,6 +185,8 @@ client_secret=secret_xyz
 
 Issues a new access token, rotates the refresh token, revokes the old access token.
 
+Since 0.6.18 the grant is refused (`invalid_grant`) when the user is missing or suspended, when the refresh token predates the user's session epoch, or when the access token issued with it has been revoked (the user disconnected the app); the last two also revoke the refresh token. Redemption is a conditional `UPDATE … WHERE revoked = 0`, so two concurrent refreshes cannot both rotate. A revoked refresh token presented again is refused; if its successor is older than `REFRESH_REUSE_GRACE` (60 s), or it has none, every token that client holds for that user is revoked (reuse detection). Within the grace window it is taken for a retry or a parallel refresh and only refused. The authorization-code grant redeems its code the same conditional way and refuses a suspended user.
+
 **New table: `oauth_refresh_tokens`**
 
 | Column | Type | Notes |
@@ -208,7 +210,7 @@ Issues a new access token, rotates the refresh token, revokes the old access tok
 `db.deps` enforces scope per-endpoint via a registry (`register_scope_paths(scope, [(method, path_regex), …])`) that each app populates at startup. Enforcement runs inside `current_user_id` / `optional_user_id`, so any endpoint guarded by them is covered:
 
 - **No scope (NULL/empty)** → unrestricted. Keeps cookie/JWT sessions, manually-created tokens, and legacy OAuth tokens working unchanged.
-- **A broad scope (`mcp`, plus any added with `register_broad_scope`)** → full access. This is what keeps the claude.ai/Cowork MCP connector working.
+- **A broad scope (`mcp`, plus any added with `register_broad_scope`)** → full access. This is what keeps the claude.ai/Cowork MCP connector working. `unregister_broad_scope("mcp")` turns it into an allowlist like any other scope, once the app has registered the paths its connector uses. Broad or not, no `ff_` token passes `require_first_party_session` (admin, token minting, account deletion, credential linking, OAuth consent).
 - **Any other scope** → default-deny: the token may reach only the `(method, path)` endpoints registered *in this process* for its scopes; anything else is **403 `insufficient_scope`** (with a `WWW-Authenticate: Bearer error="insufficient_scope"` header). A scope the app never registered reaches nothing. This matters because the registry is per app while `api_tokens` is shared: a `flights:read` token issued by weather is refused everywhere on forms, which registers no scopes. (Before 0.6.9 unregistered scopes were treated as broad, which gave such a token full access on forms, including `DELETE /auth/account`.)
 
 Example (weatherbrief, #274): `register_scope_paths("flights:read", [("GET", r"/api/flights"), ("GET", r"/api/flights/[^/]+/export")])` — a `flights:read` token reads the flight list + per-flight export and is 403 everywhere else.
@@ -261,6 +263,10 @@ The `/oauth/authorize` page needs a simple consent screen. Design:
 
 This is a server-rendered HTML page (not a SPA route) since it must work in a popup/redirect flow.
 
+Since 0.6.18 the page also shows where approving redirects to (the https host, or the app scheme), and labels the client "Unverified app" unless its redirect host is in `create_oauth_router(trusted_redirect_hosts=...)` (exact host or a subdomain of it): the client name is whatever the registrant typed. The consent screen and its POST need a signed-in session; an `ff_` token is treated as not signed in.
+
+The logged-out path stores only the `/oauth/...` path and query in `oauth_next`, with a 15-minute expiry (`auth/oauth_resume.py`). The sign-in callback consumes it; a native sign-in, a sign-in with an explicit `?next=`, or a stale value drops it, so an abandoned authorize request cannot take over a later sign-in.
+
 ## Security Considerations
 
 - **PKCE optional, enforced-when-present** (S256 only) — since `0.6.1`. A public
@@ -278,7 +284,7 @@ This is a server-rendered HTML page (not a SPA route) since it must work in a po
 - **Redirect URI validation**: exact match against registered URIs
 - **Scope validation**: requested scopes validated against `scopes_supported`; unsupported scopes return `invalid_scope` error redirect
 - **Refresh token expiry**: checked on use if `expires_at` is set
-- **Token revocation**: revoking from the Settings UI (existing token management) works — tokens issued via OAuth are regular `api_tokens` rows
+- **Token revocation**: tokens issued via OAuth are regular `api_tokens` rows. Revoking the access token ends the grant (the refresh grant checks it); `tokens.revoke_api_token` revokes the refresh token at once too. `/auth/logout-all` revokes every grant.
 - **Rate limiting**: consider rate-limiting `/oauth/register` to prevent abuse (low priority — no real attack surface since registration just stores a row)
 
 ## Migration Path

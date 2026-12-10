@@ -10,12 +10,12 @@ Related: flyfun-weather, flyfun-customs
 
 ### auth
 Google/Apple OAuth login, JWT session cookies, rolling sessions, cross-subdomain SSO via `.flyfun.aero` cookie domain, and post-login `?next=` redirects. Provides a mountable FastAPI auth router, the `SlidingSessionMiddleware`, and configuration helpers.
-Key exports: `create_auth_router`, `signup_activity`, `SlidingSessionMiddleware`, `create_token`, `decode_token`, `COOKIE_NAME`, `get_jwt_secret`, `is_dev_mode`
+Key exports: `create_auth_router`, `signup_activity`, `SlidingSessionMiddleware`, `OriginCheckMiddleware`, `public_url_for`, `email_url_for`, `create_token`, `decode_token`, `COOKIE_NAME`, `get_jwt_secret`, `is_dev_mode`
 → Full doc: auth.md
 
 ### db
 Shared SQLAlchemy models (UserRow, ApiTokenRow, CostLedgerRow, DonationRow), database engine singleton, and FastAPI dependencies for session management and authentication.
-Key exports: `UserRow`, `ApiTokenRow`, `Base`, `get_db`, `current_user_id`, `init_shared_db`, `ensure_dev_user`, `SessionLocal`
+Key exports: `UserRow`, `ApiTokenRow`, `Base`, `get_db`, `current_user_id`, `require_first_party_session`, `init_shared_db`, `ensure_dev_user`, `SessionLocal`; token lifecycle in `flyfun_common.tokens` (`issue_api_token`, `revoke_api_token`, `revoke_user_credentials`)
 → Full doc: db.md
 
 ### payments

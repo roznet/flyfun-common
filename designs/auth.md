@@ -41,7 +41,18 @@ In dev mode, cookie domain is `None` (localhost only), and auth is bypassed enti
 3. `Authorization: Bearer <token>` → if no `ff_` prefix, decode as JWT; if `ff_` prefix, hash-lookup in `api_tokens` table
 4. None of the above → 401
 
-After extracting user ID, production mode also checks `users.approved` → 403 if suspended.
+After extracting user ID, production mode also checks `users.approved` → 403 if suspended, and the session epoch (`users.tokens_valid_after`): a JWT whose `iat`, or an `ff_` token whose `created_at`, predates it is 401 (0.6.18 extended this to `ff_` tokens).
+
+### First-party sessions (`require_first_party_session`, 0.6.18)
+
+`current_user_id` accepts any credential, including `ff_` tokens that a user or an OAuth connector holds. `require_first_party_session` (and `optional_first_party_user_id`) accept only a signed-in session: the cookie, a Bearer session JWT (the native apps), or dev mode. Every `ff_` token is 403, whatever its scope. The library uses it on `DELETE /auth/account`, `POST /auth/logout-all`, the OAuth consent screen and its approval, and Autorouter link/unlink. Apps put it on admin routes, API-token minting, account export and anything that changes linked credentials. It has the same shape as `current_user_id`, so it can be called directly with an explicit `db` (the `require_admin` pattern).
+
+### Revocation (`flyfun_common.tokens`, 0.6.18)
+
+- `revoke_api_token(db, row)` — revoke one token and the refresh tokens issued with it. Use it wherever a user or admin revokes a single token; the refresh grant also refuses a refresh token whose access token is revoked, so an OAuth app stays disconnected either way.
+- `revoke_oauth_grant(db, user_id, client_id)` — disconnect one OAuth client.
+- `revoke_user_credentials(db, user_id)` — every refresh token, access token, pending authorization code and (by default) `ff_` token. `/auth/logout-all` calls it after bumping the epoch.
+- `issue_api_token(db, user_id, name, ...)` — user API tokens with an expiry (`DEFAULT_API_TOKEN_TTL`, 365 days), a cap on live tokens (409) and on creations per 24 h (429), counted under a lock on the user row. OAuth access tokens do not count towards the cap.
 
 ### OAuth Flow
 
@@ -122,6 +133,18 @@ Counters run as `count(*)` over `magic_link_tokens.created_at` (for /request) an
 3. **`/login.html`** showing an email-input form that POSTs to `/auth/magic-link/request`.
 4. **`/auth-verify.html`** confirmation page that POSTs to `/auth/magic-link/consume`.
 5. **Retention loop** call to `purge_expired_magic_link_tokens`.
+
+### Links built from `PUBLIC_BASE_URL` (0.6.18)
+
+Links that leave the request are built from `PUBLIC_BASE_URL` (`public_url_for`), never from the `Host` header: the provider `redirect_uri` at `/auth/login`, Autorouter's callback and link-ticket URL. Without it they fall back to the request URL (https outside dev). Mailed links (`email_url_for`, the magic link) require it in production: `/auth/magic-link/request` answers 503 and sends nothing when it is unset. Apps should also run Starlette's `TrustedHostMiddleware` with their public host(s), so a request for an unknown host is refused before any handler runs.
+
+### Origin check (`OriginCheckMiddleware`, 0.6.18)
+
+The cookie is on `.flyfun.aero` with `SameSite=Lax`, so sibling subdomains are same-site and the browser attaches it to their requests. `OriginCheckMiddleware` refuses (403) a POST/PUT/PATCH/DELETE that carries the cookie when its `Origin` (or `Referer` when there is no `Origin`) is not the app's own host, `PUBLIC_BASE_URL`, `allowed_origins=` or `ALLOWED_ORIGINS`. Requests without the cookie (Bearer clients, webhooks, `/oauth/token`) and requests with neither header pass. `report_only=True` logs instead of refusing, for rollout. Apps opt in with `app.add_middleware(OriginCheckMiddleware)`.
+
+### Native PKCE (0.6.18)
+
+`/auth/login?platform=ios` without `code_challenge` is logged, and refused when `NATIVE_SIGNIN_REQUIRE_PKCE` is set. The Swift `FlyFunAuthService.signIn` sends S256 PKCE from 0.6.18; the Android client already did. Turn the flag on once no supported app build signs in without it (watch for the "Native sign-in without PKCE" log line).
 
 ### Post-login redirect (`?next=`)
 
@@ -216,6 +239,9 @@ def my_data(user_id: str = Depends(current_user_id), db=Depends(get_db)):
 | `GOOGLE_CLIENT_ID` | Prod | `""` | Google OAuth |
 | `GOOGLE_CLIENT_SECRET` | Prod | `""` | Google OAuth |
 | `COOKIE_DOMAIN` | No | `.flyfun.aero` | Override SSO cookie domain |
+| `PUBLIC_BASE_URL` | Prod (magic link) | unset | Public origin (`https://host`) for emailed links and redirect URIs |
+| `ALLOWED_ORIGINS` | No | unset | Extra origins (comma-separated) allowed by `OriginCheckMiddleware` |
+| `NATIVE_SIGNIN_REQUIRE_PKCE` | No | off | Refuse native sign-in without PKCE |
 
 ## References
 
@@ -226,4 +252,7 @@ def my_data(user_id: str = Depends(current_user_id), db=Depends(get_db)):
 - Magic-link: `src/flyfun_common/auth/magic_link.py`
 - Rate limits: `src/flyfun_common/auth/rate_limit.py`
 - Auth deps: `src/flyfun_common/db/deps.py`
+- Origin check: `src/flyfun_common/auth/origin.py`
+- OAuth resume (`oauth_next`): `src/flyfun_common/auth/oauth_resume.py`
+- Token lifecycle: `src/flyfun_common/tokens.py`
 - See [DB design](./db.md) for UserRow, ApiTokenRow, MagicLinkTokenRow models
