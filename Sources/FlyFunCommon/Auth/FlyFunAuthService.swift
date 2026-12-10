@@ -1,4 +1,5 @@
 import AuthenticationServices
+import CryptoKit
 import Foundation
 import OSLog
 import Security
@@ -51,15 +52,20 @@ public final class FlyFunAuthService: NSObject, ASWebAuthenticationPresentationC
     /// back a short-TTL `code` bound to a client-generated `state` nonce (never
     /// the token itself), which we verify and exchange for the session JWT over
     /// an HTTPS POST. This keeps the bearer token out of URLs and closes the
-    /// login-CSRF vector an injected callback would otherwise open.
+    /// login-CSRF vector an injected callback would otherwise open. PKCE
+    /// (S256) binds the code to this app instance: another app that receives
+    /// the custom-scheme callback can't redeem it without the verifier.
     public func signIn(provider: String = "google") async throws -> String {
         let state = try Self.generateState()
+        let pkce = try PKCEPair.generate()
         let loginURL = config.baseURL.appendingPathComponent("auth/login/\(provider)")
         var components = URLComponents(url: loginURL, resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "platform", value: "ios"),
             URLQueryItem(name: "scheme", value: config.callbackScheme),
             URLQueryItem(name: "state", value: state),
+            URLQueryItem(name: "code_challenge", value: pkce.challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256"),
         ]
 
         guard let url = components.url else { throw URLError(.badURL) }
@@ -102,17 +108,17 @@ public final class FlyFunAuthService: NSObject, ASWebAuthenticationPresentationC
             logger.error("OAuth state mismatch — rejecting callback")
             throw URLError(.userAuthenticationRequired)
         }
-        return try await exchangeCode(code: code, state: state)
+        return try await exchangeCode(code: code, state: state, codeVerifier: pkce.verifier)
     }
 
     /// Trades a one-time auth code for the session JWT over HTTPS POST.
-    private func exchangeCode(code: String, state: String) async throws -> String {
+    private func exchangeCode(code: String, state: String, codeVerifier: String) async throws -> String {
         let url = config.baseURL.appendingPathComponent("auth/exchange")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(
-            withJSONObject: ["code": code, "state": state]
+            withJSONObject: ["code": code, "state": state, "code_verifier": codeVerifier]
         )
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -303,5 +309,35 @@ public final class FlyFunAuthService: NSObject, ASWebAuthenticationPresentationC
             return ASPresentationAnchor()
             #endif
         }
+    }
+}
+
+
+/// PKCE (RFC 7636) verifier and its S256 challenge for one sign-in.
+struct PKCEPair: Sendable {
+    let verifier: String
+    let challenge: String
+
+    /// 32 random bytes → a 43-character base64url verifier (the server checks
+    /// the challenge is 43 base64url characters).
+    static func generate() throws -> PKCEPair {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            logger.error("SecRandomCopyBytes failed generating PKCE verifier")
+            throw URLError(.cannotCreateFile)
+        }
+        let verifier = base64URL(Data(bytes))
+        return PKCEPair(verifier: verifier, challenge: challenge(for: verifier))
+    }
+
+    static func challenge(for verifier: String) -> String {
+        base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
+    }
+
+    static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 }
