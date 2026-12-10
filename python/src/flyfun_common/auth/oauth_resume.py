@@ -12,7 +12,8 @@ import time
 from urllib.parse import urlparse
 
 SESSION_KEY = "oauth_next"
-# Long enough to pick a provider and finish a magic-link or Google sign-in.
+# Long enough to pick a provider and finish a Google/Apple sign-in. (The
+# magic-link path does not resume an authorize request.)
 OAUTH_NEXT_TTL_SECONDS = 15 * 60
 
 

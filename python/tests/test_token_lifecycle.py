@@ -453,3 +453,25 @@ def test_issue_api_token_ignores_oauth_tokens_in_cap(db_session):
     for _ in range(3):
         _grant(db_session, client)
     issue_api_token(db_session, USER, "t", max_active=1)
+
+
+def test_reuse_grace_is_judged_per_chain(db_session, oauth_tc):
+    """A second, older chain for the same client must not make a retry on
+    the first chain look like theft."""
+    client = _client(db_session)
+    old = datetime.now(timezone.utc) - timedelta(hours=3)
+    _, other_rt = _grant(db_session, client, created_at=old)
+    _, rt = _grant(db_session, client)
+    first = _refresh(oauth_tc, client, rt)
+    assert first.status_code == 200
+    assert _refresh(oauth_tc, client, rt).status_code == 400  # retry within grace
+    assert _refresh(oauth_tc, client, first.json()["refresh_token"]).status_code == 200
+    assert _refresh(oauth_tc, client, other_rt).status_code == 200
+
+
+def test_malformed_public_base_url_fails_at_router_creation(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("JWT_SECRET", SECRET)
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://host/with/path")
+    with pytest.raises(ValueError):
+        create_auth_router()

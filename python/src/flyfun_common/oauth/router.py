@@ -908,21 +908,15 @@ def _handle_reused_refresh_token(
     """A revoked refresh token came back. Refuse it; if it was rotated more
     than ``REFRESH_REUSE_GRACE`` ago (or revoked outright), also revoke every
     token this client holds for this user, since one copy of the chain is
-    in the wrong hands."""
-    successor = (
-        db.query(OAuthRefreshTokenRow)
-        .filter(
-            OAuthRefreshTokenRow.user_id == rt.user_id,
-            OAuthRefreshTokenRow.client_id == rt.client_id,
-            OAuthRefreshTokenRow.id > rt.id,
-        )
-        .order_by(OAuthRefreshTokenRow.id.asc())
-        .first()
-    )
+    in the wrong hands.
+
+    Rotation stamps the old row's ``expires_at`` with the rotation time (the
+    row is dead, so its expiry has no other use), which dates *this* token's
+    rotation exactly, whatever other chains the client holds."""
+    rotated_at = _aware(rt.expires_at) if rt.expires_at else None
     recent_rotation = (
-        successor is not None
-        and successor.created_at is not None
-        and now - _aware(successor.created_at) <= REFRESH_REUSE_GRACE
+        rotated_at is not None
+        and timedelta(0) <= now - rotated_at <= REFRESH_REUSE_GRACE
     )
     if not recent_rotation:
         from flyfun_common.tokens import revoke_oauth_grant
@@ -989,14 +983,15 @@ def _handle_refresh_token(
         return _invalid_grant("Refresh token revoked")
 
     # Redeem atomically: of two concurrent refreshes with the same token, only
-    # the one whose UPDATE flips ``revoked`` gets new tokens.
+    # the one whose UPDATE flips ``revoked`` gets new tokens. ``expires_at``
+    # records the rotation time for reuse detection.
     redeemed = db.execute(
         update(OAuthRefreshTokenRow)
         .where(
             OAuthRefreshTokenRow.id == rt.id,
             OAuthRefreshTokenRow.revoked == False,  # noqa: E712
         )
-        .values(revoked=True)
+        .values(revoked=True, expires_at=now)
         .execution_options(synchronize_session=False)
     ).rowcount
     if redeemed != 1:

@@ -393,3 +393,16 @@ def test_origin_allowlist_exempt_and_report_only(no_env_origins, monkeypatch):
     tc = _origin_app(report_only=True)
     tc.cookies.set(COOKIE_NAME, "jwt")
     assert tc.post("/api/change", headers={"Origin": "https://evil.example"}).status_code == 200
+
+
+def test_origin_exempt_paths_match_on_segment_boundary(no_env_origins):
+    tc = _origin_app(exempt_paths=["/api"])
+    tc.cookies.set(COOKIE_NAME, "jwt")
+    app = tc.app
+    assert tc.post("/api/change", headers={"Origin": "https://evil.example"}).status_code == 200
+    tc2 = _origin_app(exempt_paths=["/webhooks"])
+    tc2.cookies.set(COOKIE_NAME, "jwt")
+    assert tc2.post("/webhooks/stripe", headers={"Origin": "https://evil.example"}).status_code == 200
+    tc3 = _origin_app(exempt_paths=["/api/ch"])
+    tc3.cookies.set(COOKIE_NAME, "jwt")
+    assert tc3.post("/api/change", headers={"Origin": "https://evil.example"}).status_code == 403

@@ -8,6 +8,11 @@ carries the cookie must come from the app's own origin or an allowed one.
 
 * Judged by ``Origin``, or the origin of ``Referer`` when ``Origin`` is
   absent. With neither header (not a browser), the request passes.
+* Only HTTP requests are checked, not websockets. The scheme is not
+  compared (TLS usually ends at the proxy), only the host.
+* A page on a sibling subdomain that legitimately posts with the cookie
+  needs its origin in ``allowed_origins`` / ``ALLOWED_ORIGINS``; roll out
+  with ``report_only=True`` first.
 * Requests without the cookie are not checked: Bearer clients (native apps,
   MCP, ``ff_`` tokens), webhooks and server-to-server OAuth calls.
 * The app's own origin is the request's ``Host`` (as the browser sent it)
@@ -82,7 +87,10 @@ class OriginCheckMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        if any(path.startswith(p) for p in self.exempt_paths):
+        if any(
+            path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/")
+            for p in self.exempt_paths
+        ):
             await self.app(scope, receive, send)
             return
 

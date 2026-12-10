@@ -34,6 +34,7 @@ from flyfun_common.auth.config import (
     get_jwt_secret,
     get_session_cookie_attrs,
     is_dev_mode,
+    get_public_base_url,
     native_pkce_required,
     public_url_for,
 )
@@ -357,6 +358,12 @@ def create_auth_router(
     router = APIRouter(prefix="/auth", tags=["auth"])
     oauth = create_oauth()
     magic_link_enabled = send_magic_link_email is not None
+    # Fail at startup on a malformed PUBLIC_BASE_URL rather than on every
+    # sign-in; warn when production email sign-in has none (it answers 503).
+    if get_public_base_url() is None and magic_link_enabled and not is_dev_mode():
+        logger.error(
+            "PUBLIC_BASE_URL is not set: email sign-in will answer 503 until it is"
+        )
 
     def _get_oauth_client(provider: str):
         """Get a registered OAuth client, or raise 404."""
