@@ -77,6 +77,24 @@ def decode_token(token: str, secret: str) -> dict:
     return jwt.decode(token, secret, algorithms=[JWT_ALGORITHM])
 
 
+def decode_session_token(token: str, secret: str) -> dict:
+    """Decode a *session* JWT: signature, expiry, and that it is one.
+
+    ``JWT_SECRET`` also signs short-lived purpose tokens (exchange codes,
+    Autorouter link tickets and codes), which carry a ``purpose`` claim and
+    ``uid`` instead of ``sub``. Those must never authenticate a request. They
+    used to fail only by accident (``KeyError`` on ``sub``); this refuses
+    them explicitly with ``jwt.InvalidTokenError``. Session JWTs carry no
+    ``purpose``, so every token issued so far still decodes.
+    """
+    claims = jwt.decode(token, secret, algorithms=[JWT_ALGORITHM])
+    if "purpose" in claims:
+        raise jwt.InvalidTokenError("not a session token")
+    if not isinstance(claims.get("sub"), str) or not claims["sub"]:
+        raise jwt.InvalidTokenError("session token has no subject")
+    return claims
+
+
 def create_exchange_code(
     user_id: str,
     state: str,

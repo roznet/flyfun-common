@@ -25,7 +25,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from flyfun_common.auth.config import COOKIE_NAME, get_jwt_secret
-from flyfun_common.auth.jwt_utils import decode_token
+from flyfun_common.auth.jwt_utils import decode_session_token
 from flyfun_common.auth.middleware import mark_session_authenticated
 from flyfun_common.db.engine import DEV_USER_ID, SessionLocal, is_dev_mode
 from flyfun_common.db.models import ApiTokenRow, UserRow
@@ -353,7 +353,7 @@ def _resolve_credential(request: Request, db: Session) -> _Credential:
     cookie = request.cookies.get(COOKIE_NAME)
     if cookie:
         try:
-            payload = decode_token(cookie, secret)
+            payload = decode_session_token(cookie, secret)
             return _Credential(payload["sub"], payload.get("iat"), None, "cookie")
         except jwt.ExpiredSignatureError:
             raise HTTPException(status_code=401, detail="Session expired")
@@ -365,7 +365,7 @@ def _resolve_credential(request: Request, db: Session) -> _Credential:
         bearer_token = auth_header[7:]
         if not _is_api_token(bearer_token):
             try:
-                payload = decode_token(bearer_token, secret)
+                payload = decode_session_token(bearer_token, secret)
                 return _Credential(payload["sub"], payload.get("iat"), None, "jwt")
             except jwt.ExpiredSignatureError:
                 raise HTTPException(status_code=401, detail="Token expired")

@@ -15,10 +15,15 @@ from flyfun_common.auth.config import (
 )
 from flyfun_common.auth.jwt_utils import (
     create_token,
+    decode_session_token,
     decode_token,
     get_jwt_cookie_max_age,
     get_jwt_expiry_days,
     get_jwt_refresh_threshold_days,
+)
+from flyfun_common.auth.keys import (
+    derive_secret,
+    session_middleware_secret,
 )
 from flyfun_common.auth.magic_link import purge_expired_magic_link_tokens
 from flyfun_common.auth.middleware import (
@@ -49,6 +54,9 @@ __all__ = [
     "OriginCheckMiddleware",
     "create_token",
     "decode_token",
+    "decode_session_token",
+    "derive_secret",
+    "session_middleware_secret",
     "get_jwt_cookie_max_age",
     "get_jwt_expiry_days",
     "get_jwt_refresh_threshold_days",

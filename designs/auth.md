@@ -13,7 +13,8 @@ This module should NOT contain app-specific logic (welcome emails, credit provis
 ```
 auth/
 ├── config.py      # COOKIE_NAME, JWT_SECRET, OAuth setup, dev mode
-├── jwt_utils.py   # create_token / decode_token (HS256, configurable expiry)
+├── jwt_utils.py   # create_token / decode_session_token (HS256, configurable expiry)
+├── keys.py        # derive_secret / session_middleware_secret (HKDF per-purpose keys)
 ├── middleware.py  # SlidingSessionMiddleware — rolling cookie refresh
 ├── router.py      # create_auth_router() → FastAPI APIRouter
 ├── magic_link.py  # email magic-link + OTP sub-router & helpers
@@ -42,6 +43,15 @@ In dev mode, cookie domain is `None` (localhost only), and auth is bypassed enti
 4. None of the above → 401
 
 After extracting user ID, production mode also checks `users.approved` → 403 if suspended, and the session epoch (`users.tokens_valid_after`): a JWT whose `iat`, or an `ff_` token whose `created_at`, predates it is 401 (0.6.18 extended this to `ff_` tokens).
+
+### Per-purpose keys (`derive_secret`, 0.6.18)
+
+`JWT_SECRET` signs the session JWTs. Every other key an app needs comes from `derive_secret(purpose)` (`flyfun_common.auth`): HKDF-SHA256 (RFC 5869, stdlib) of `JWT_SECRET` with a fixed salt and the purpose string as `info`, returned as 64 hex chars. Deterministic across processes and apps, nothing new to configure, rotated with `JWT_SECRET`. A leaked derived key exposes neither `JWT_SECRET` nor the other purposes.
+
+- Starlette's session cookie: `app.add_middleware(SessionMiddleware, secret_key=session_middleware_secret())` (purpose `"starlette-session"`), never the raw `JWT_SECRET`. Switching invalidates existing Starlette session cookies, so an OAuth sign-in in flight during the deploy fails once.
+- App HMACs (approval links, file integrity): `derive_secret("<app>-<what>")`, one purpose per use. Changing a purpose string changes the key and invalidates what it signed.
+
+Session decoding is typed as well: `decode_session_token` (used by `current_user_id`, `optional_user_id` and `SlidingSessionMiddleware`) refuses a JWT that carries a `purpose` claim (exchange codes, Autorouter link tickets and codes) or has no `sub`, with `InvalidTokenError` (401) instead of the old accidental `KeyError`. Session JWTs never carried `purpose`, so existing tokens keep working. `decode_token` is unchanged for apps that call it.
 
 ### First-party sessions (`require_first_party_session`, 0.6.18)
 
@@ -223,7 +233,7 @@ def my_data(user_id: str = Depends(current_user_id), db=Depends(get_db)):
 
 ## Gotchas
 
-- `SessionMiddleware` is required on the FastAPI app for OAuth state to survive the Google redirect roundtrip. Each app must add it.
+- `SessionMiddleware` is required on the FastAPI app for OAuth state to survive the Google redirect roundtrip. Each app must add it, with `secret_key=session_middleware_secret()`.
 - In production behind Caddy, the callback replaces `http://` with `https://` in the redirect URI. This assumes the app sees the proxied scheme.
 - The `COOKIE_DOMAIN` env var overrides the default `.flyfun.aero` if needed.
 - `POST /auth/apple/token`: a token whose `kid` matches no Apple key is a 401 (PyJWT raises `PyJWKClientError`, which is not an `InvalidTokenError`, so catch both); Apple's JWKS unreachable (`PyJWKClientConnectionError`) is a 503. Each unknown kid would force a JWKS refetch: the client sets `cooldown_duration` (`_APPLE_JWKS_COOLDOWN_S`, needs PyJWT >= 2.14) so forged kids can refetch at most once a minute. A genuine Apple key rotation can wait up to that long.
@@ -248,6 +258,7 @@ def my_data(user_id: str = Depends(current_user_id), db=Depends(get_db)):
 
 - Config: `src/flyfun_common/auth/config.py`
 - JWT: `src/flyfun_common/auth/jwt_utils.py`
+- Derived keys: `src/flyfun_common/auth/keys.py`
 - Middleware: `src/flyfun_common/auth/middleware.py`
 - Router: `src/flyfun_common/auth/router.py`
 - Magic-link: `src/flyfun_common/auth/magic_link.py`

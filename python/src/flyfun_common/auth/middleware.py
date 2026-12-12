@@ -49,7 +49,7 @@ from flyfun_common.auth.config import (
 )
 from flyfun_common.auth.jwt_utils import (
     create_token,
-    decode_token,
+    decode_session_token,
     get_jwt_cookie_max_age,
     get_jwt_refresh_threshold_days,
 )
@@ -173,7 +173,7 @@ class SlidingSessionMiddleware:
         in ``__call__``.
         """
         try:
-            payload = decode_token(current_token, get_jwt_secret())
+            payload = decode_session_token(current_token, get_jwt_secret())
         except pyjwt.PyJWTError:
             return None
 
