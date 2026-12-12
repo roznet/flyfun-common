@@ -157,6 +157,10 @@ The cookie is on `.flyfun.aero` with `SameSite=Lax`, so sibling subdomains are s
 
 `/auth/login?platform=ios` without `code_challenge` is logged, and refused when `NATIVE_SIGNIN_REQUIRE_PKCE` is set. The Swift `FlyFunAuthService.signIn` sends S256 PKCE from 0.6.18; the Android client already did. Turn the flag on once no supported app build signs in without it (watch for the "Native sign-in without PKCE" log line).
 
+### Native Apple nonce (0.6.18)
+
+`POST /auth/apple/token` takes an optional raw `nonce` (16 to 256 characters). When sent, the identity token's `nonce` claim must equal `sha256(nonce).hexdigest()` (the app set that hash on `ASAuthorizationAppleIDRequest.nonce`), else 401; a token with no `nonce` claim passes only if Apple marks the platform `nonce_supported: false`. A leaked identity token (valid about 10 minutes) can then not be replayed without the raw nonce, which only the app had. Without a nonce the sign-in is accepted and logged, until `APPLE_SIGNIN_REQUIRE_NONCE` is set (then 400). Swift: `AppleSignInNonce` and `exchangeAppleCredential(_:nonce:)`, see [ios-auth.md](ios-auth.md). The web Apple flow (`/auth/login/apple`) is unchanged: authlib handles its own state.
+
 ### Post-login redirect (`?next=`)
 
 `GET /auth/login/{provider}` accepts an optional `next=/path` query parameter. When a user follows a shared deep link (e.g. `/flight.html?id=abc`) and isn't logged in, the frontend can redirect to `/auth/login/google?next=/flight.html?id=abc` and the callback will land the user on that path after issuing the cookie.
@@ -253,6 +257,7 @@ def my_data(user_id: str = Depends(current_user_id), db=Depends(get_db)):
 | `PUBLIC_BASE_URL` | Prod (magic link) | unset | Public origin (`https://host`) for emailed links and redirect URIs |
 | `ALLOWED_ORIGINS` | No | unset | Extra origins (comma-separated) allowed by `OriginCheckMiddleware` |
 | `NATIVE_SIGNIN_REQUIRE_PKCE` | No | off | Refuse native sign-in without PKCE |
+| `APPLE_SIGNIN_REQUIRE_NONCE` | No | off | Refuse `/auth/apple/token` without a nonce |
 
 ## References
 

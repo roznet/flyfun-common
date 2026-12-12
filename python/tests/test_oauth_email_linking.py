@@ -407,3 +407,60 @@ def test_apple_jwks_client_has_refetch_cooldown(monkeypatch):
     monkeypatch.setattr(router_mod, "_apple_jwks_client", None)
     client = router_mod._get_apple_jwks_client()
     assert client.cooldown_duration == router_mod._APPLE_JWKS_COOLDOWN_S > 0
+
+
+# --- Sign in with Apple nonce (D9) ---------------------------------------------
+
+RAW_NONCE = "raw-nonce-0123456789abcdef"
+
+
+def _hashed(raw):
+    import hashlib
+
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _apple_claims(**extra):
+    return {"sub": "a-nonce", "email": "n@icloud.com", "email_verified": "true", **extra}
+
+
+def test_apple_nonce_matching_hash_signs_in(db, monkeypatch):
+    resp = _apple_token(monkeypatch, _apple_claims(nonce=_hashed(RAW_NONCE)),
+                        {"identity_token": "x", "nonce": RAW_NONCE})
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("claims", [
+    _apple_claims(nonce=_hashed("some-other-raw-nonce-value")),
+    _apple_claims(nonce=RAW_NONCE),  # the raw value, not its hash
+    _apple_claims(),  # nonce sent, claim missing on a nonce-capable platform
+    _apple_claims(nonce_supported=True),
+])
+def test_apple_nonce_mismatch_is_401(db, monkeypatch, claims):
+    resp = _apple_token(monkeypatch, claims, {"identity_token": "x", "nonce": RAW_NONCE})
+    assert resp.status_code == 401
+    assert _all_users(db) == []
+
+
+def test_apple_nonce_claim_missing_where_unsupported_is_accepted(db, monkeypatch):
+    resp = _apple_token(monkeypatch, _apple_claims(nonce_supported=False),
+                        {"identity_token": "x", "nonce": RAW_NONCE})
+    assert resp.status_code == 200
+
+
+def test_apple_without_nonce_ok_unless_required(db, monkeypatch):
+    claims = _apple_claims(nonce=_hashed(RAW_NONCE))
+    assert _apple_token(monkeypatch, claims).status_code == 200
+
+    monkeypatch.setenv("APPLE_SIGNIN_REQUIRE_NONCE", "1")
+    resp = _apple_token(monkeypatch, claims)
+    assert resp.status_code == 400
+    assert _apple_token(
+        monkeypatch, claims, {"identity_token": "x", "nonce": RAW_NONCE}
+    ).status_code == 200
+
+
+def test_apple_nonce_too_short_is_422(db, monkeypatch):
+    resp = _apple_token(monkeypatch, _apple_claims(nonce=_hashed("short")),
+                        {"identity_token": "x", "nonce": "short"})
+    assert resp.status_code == 422

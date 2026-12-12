@@ -11,6 +11,8 @@ POST /auth/apple/token (identity token validation).
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -22,7 +24,7 @@ from urllib.parse import quote, urlparse
 import jwt as pyjwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flyfun_common.auth.config import (
@@ -35,6 +37,7 @@ from flyfun_common.auth.config import (
     get_session_cookie_attrs,
     is_dev_mode,
     get_public_base_url,
+    apple_nonce_required,
     native_pkce_required,
     public_url_for,
 )
@@ -317,12 +320,47 @@ def _find_or_create_user(
     return user
 
 
+def _check_apple_nonce(claims: dict, raw_nonce: str | None) -> None:
+    """Bind a native Apple identity token to the app instance that asked for it.
+
+    The app generates a random raw nonce, sets ``sha256(raw).hexdigest()`` as
+    the request's ``nonce`` (Apple copies it into the identity token) and
+    sends the raw value with the token. Someone holding only a leaked
+    identity token sees the hash, not the raw nonce, so can't redeem it.
+
+    - Raw nonce sent: the token's ``nonce`` claim must equal its hash. A
+      token without the claim passes only when Apple says the platform has no
+      nonce support (``nonce_supported`` false), per Apple's guidance.
+    - No raw nonce: accepted (app builds that predate it) and logged, unless
+      ``APPLE_SIGNIN_REQUIRE_NONCE`` is set; then 400. Without that flag a
+      replayed token simply omits the nonce, so turn it on once every
+      supported app build sends one.
+    """
+    if not raw_nonce:
+        if apple_nonce_required():
+            raise HTTPException(status_code=400, detail="Missing nonce")
+        logger.info("Native Apple sign-in without nonce")
+        return
+    expected = hashlib.sha256(raw_nonce.encode("utf-8")).hexdigest()
+    claim = claims.get("nonce")
+    if claim is None:
+        if str(claims.get("nonce_supported", "true")).strip().lower() == "false":
+            return
+        raise HTTPException(status_code=401, detail="Invalid identity token")
+    if not hmac.compare_digest(str(claim), expected):
+        raise HTTPException(status_code=401, detail="Invalid identity token")
+
+
 class AppleTokenRequest(BaseModel):
     """Request body for native iOS Sign in with Apple."""
 
     identity_token: str
     first_name: str | None = None
     last_name: str | None = None
+    # The raw nonce the app generated; the app set its SHA-256 (hex) as
+    # ``ASAuthorizationAppleIDRequest.nonce``, so Apple put the hash in the
+    # identity token's ``nonce`` claim. See ``_check_apple_nonce``.
+    nonce: str | None = Field(default=None, min_length=16, max_length=256)
 
 
 class ExchangeCodeRequest(BaseModel):
@@ -665,6 +703,8 @@ def create_auth_router(
             # junk token). It is not an InvalidTokenError, so it used to 500.
             logger.warning("Apple identity token validation failed: %s", exc)
             raise HTTPException(status_code=401, detail="Invalid identity token")
+
+        _check_apple_nonce(claims, body.nonce)
 
         sub = claims.get("sub", "")
         email = _email_if_verified(claims, claims.get("email", ""))

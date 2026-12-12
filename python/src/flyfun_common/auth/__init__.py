@@ -10,6 +10,7 @@ from flyfun_common.auth.config import (
     create_oauth,
     email_url_for,
     get_public_base_url,
+    apple_nonce_required,
     native_pkce_required,
     public_url_for,
 )
@@ -50,6 +51,7 @@ __all__ = [
     "email_url_for",
     "get_public_base_url",
     "native_pkce_required",
+    "apple_nonce_required",
     "public_url_for",
     "OriginCheckMiddleware",
     "create_token",

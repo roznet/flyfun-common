@@ -57,9 +57,10 @@ Key types:
 
 | Type | Purpose |
 |------|---------|
-| `FlyFunAuthService` | The auth client. Configured with `Config(baseURL:callbackScheme:)`. Methods: `signIn(provider:)`, `exchangeAppleCredential(_:)`, `requestMagicLinkCode(email:)` / `consumeMagicLinkCode(email:code:)`, `deleteAccount(jwt:)`. |
+| `FlyFunAuthService` | The auth client. Configured with `Config(baseURL:callbackScheme:)`. Methods: `signIn(provider:)`, `exchangeAppleCredential(_:nonce:)`, `requestMagicLinkCode(email:)` / `consumeMagicLinkCode(email:code:)`, `deleteAccount(jwt:)`. |
 | `KeychainBearerTokenStore` | `BearerTokenStore` backed by the Keychain, partitioned by `service:` (use the bundle id). Bound to this device (`ThisDeviceOnly`) — a session JWT never migrates via backup or iCloud Keychain. |
 | `RollingBearerSession` | `URLSession` wrapper that injects `Authorization: Bearer`, persists `X-Renewed-Token`, and on 401 clears the store and fires `onUnauthorized`. Use it for every authenticated request. |
+| `AppleSignInNonce` | `generate()` → `raw` (sent to the server) and `hashed` (SHA-256 hex, for `ASAuthorizationAppleIDRequest.nonce`). |
 | `AuthCallbackParser` | Used internally by `signIn` (`codeAndState`). Its legacy `token(from:)` reader exists **only** for the reviewer carve-out. |
 
 ## Server Endpoints (provided by `create_auth_router`)
@@ -70,7 +71,7 @@ Key types:
 | `/auth/login/{provider}` | GET | Start web OAuth. Params: `platform=ios`, `scheme=<app-scheme>`, `state=<nonce>`. Rejects a `scheme` not on the exact allowlist (400). |
 | `/auth/callback/{provider}` | GET/POST | Provider redirect target (server-side; the app never calls it). Emits `<scheme>://auth?code=…&state=…`. |
 | `/auth/exchange` | POST | Trade `{code, state}` for `{token, ...}` over HTTPS. The client half of the code flow. |
-| `/auth/apple/token` | POST | Native Apple Sign-In: exchange an identity token for a JWT. |
+| `/auth/apple/token` | POST | Native Apple Sign-In: exchange `{identity_token, nonce?, first_name?, last_name?}` for a JWT. `nonce` is the raw value whose SHA-256 hex the app set on the Apple request. |
 | `/auth/me` | GET | Current user info (verify the token works). |
 | `/auth/logout` | POST | Invalidate this session. |
 | `/auth/logout-all` | POST | Invalidate all of the user's sessions. |
@@ -160,10 +161,19 @@ struct LoginView: View {
         } catch { /* ignore ASWebAuthenticationSessionError.canceledLogin */ }
     }
 
-    // Apple (native)
+    // Apple (native). One nonce per request: its hash goes to Apple, the raw
+    // value to our server with the identity token.
+    @State private var appleNonce: AppleSignInNonce?
+
+    // SignInWithAppleButton(.signIn) { request in
+    //     appleNonce = try? AppleSignInNonce.generate()
+    //     request.requestedScopes = [.fullName, .email]
+    //     request.nonce = appleNonce?.hashed
+    // } onCompletion: { result in Task { await handleAppleSignIn(result) } }
     private func handleAppleSignIn(_ result: Result<ASAuthorization, Error>) async {
         guard let cred = try? result.get().credential as? ASAuthorizationAppleIDCredential else { return }
-        let token = try? await authService.exchangeAppleCredential(cred)
+        let token = try? await authService.exchangeAppleCredential(cred, nonce: appleNonce)
+        appleNonce = nil
         if let token { appState.signIn(token: token) }
     }
 }
@@ -201,6 +211,18 @@ Prefer the **native** button (`SignInWithAppleButton`) with
 round-trip. Web-based Apple sign-in still works via `signIn(provider: "apple")` if
 you need it. Native Apple Sign-In requires the `Sign in with Apple` capability and
 the `APPLE_*` server env vars below.
+
+**Nonce (0.6.18).** Set `request.nonce = nonce.hashed` from a fresh
+`AppleSignInNonce.generate()` in the button's request closure and pass the same
+value to `exchangeAppleCredential(_:nonce:)`. Apple copies the hash into the
+identity token; the client sends the raw value as `nonce` to `/auth/apple/token`,
+which requires `sha256(raw).hexdigest()` to equal the token's `nonce` claim (401
+otherwise). A leaked identity token is then useless without the raw nonce. The
+server accepts sign-ins without a nonce (logged as "Native Apple sign-in without
+nonce") until `APPLE_SIGNIN_REQUIRE_NONCE` is set; turn it on once every supported
+app build sends one. Apps that drive `ASAuthorizationController` by hand use the
+same two values. Contract for other clients: any 16 to 256 character raw string,
+hashed as lowercase SHA-256 hex.
 
 ## App Store reviewer carve-out (optional, per app)
 

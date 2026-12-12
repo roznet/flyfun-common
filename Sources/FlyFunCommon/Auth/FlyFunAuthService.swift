@@ -157,7 +157,16 @@ public final class FlyFunAuthService: NSObject, ASWebAuthenticationPresentationC
 
     /// Exchanges an Apple credential (from `SignInWithAppleButton`) with the
     /// server for a JWT.
-    public func exchangeAppleCredential(_ credential: ASAuthorizationAppleIDCredential) async throws -> String {
+    ///
+    /// Pass the `AppleSignInNonce` whose `hashed` value was set as the
+    /// request's `nonce` (see `AppleSignInNonce`). The server then requires
+    /// the identity token to carry that hash, so a leaked identity token
+    /// can't be redeemed without the raw nonce, which never leaves the app
+    /// until this call.
+    public func exchangeAppleCredential(
+        _ credential: ASAuthorizationAppleIDCredential,
+        nonce: AppleSignInNonce? = nil
+    ) async throws -> String {
         guard let identityTokenData = credential.identityToken,
               let identityToken = String(data: identityTokenData, encoding: .utf8)
         else {
@@ -172,14 +181,16 @@ public final class FlyFunAuthService: NSObject, ASWebAuthenticationPresentationC
         return try await exchangeAppleToken(
             identityToken: identityToken,
             firstName: firstName,
-            lastName: lastName
+            lastName: lastName,
+            rawNonce: nonce?.raw
         )
     }
 
     private func exchangeAppleToken(
         identityToken: String,
         firstName: String?,
-        lastName: String?
+        lastName: String?,
+        rawNonce: String?
     ) async throws -> String {
         let url = config.baseURL.appendingPathComponent("auth/apple/token")
         var request = URLRequest(url: url)
@@ -189,6 +200,7 @@ public final class FlyFunAuthService: NSObject, ASWebAuthenticationPresentationC
         var body: [String: String] = ["identity_token": identityToken]
         if let firstName { body["first_name"] = firstName }
         if let lastName { body["last_name"] = lastName }
+        if let rawNonce { body["nonce"] = rawNonce }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -339,5 +351,50 @@ struct PKCEPair: Sendable {
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
+    }
+}
+
+
+/// The nonce for one native Sign in with Apple request.
+///
+/// ```swift
+/// SignInWithAppleButton(.signIn) { request in
+///     let nonce = try? AppleSignInNonce.generate()
+///     self.appleNonce = nonce
+///     request.requestedScopes = [.fullName, .email]
+///     request.nonce = nonce?.hashed
+/// } onCompletion: { result in
+///     // ... credential from result ...
+///     let jwt = try await authService.exchangeAppleCredential(credential, nonce: appleNonce)
+/// }
+/// ```
+///
+/// Apple copies `hashed` into the identity token's `nonce` claim; the app
+/// sends `raw` to `/auth/apple/token`, which checks `sha256(raw) == claim`.
+/// Generate a fresh one per request and keep it until the completion.
+public struct AppleSignInNonce: Sendable, Equatable {
+    /// Sent to the server with the identity token. Keep it in memory only.
+    public let raw: String
+    /// SHA-256 of `raw`, lowercase hex: set as `ASAuthorizationAppleIDRequest.nonce`.
+    public let hashed: String
+
+    public init(raw: String) {
+        self.raw = raw
+        self.hashed = Self.sha256Hex(raw)
+    }
+
+    /// 32 random bytes as a 43-character base64url string (the server takes
+    /// 16 to 256 characters).
+    public static func generate() throws -> AppleSignInNonce {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            logger.error("SecRandomCopyBytes failed generating Apple nonce")
+            throw URLError(.cannotCreateFile)
+        }
+        return AppleSignInNonce(raw: PKCEPair.base64URL(Data(bytes)))
+    }
+
+    static func sha256Hex(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

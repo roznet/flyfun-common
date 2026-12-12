@@ -71,6 +71,16 @@ def native_pkce_required() -> bool:
     return os.environ.get("NATIVE_SIGNIN_REQUIRE_PKCE", "").strip().lower() in _TRUTHY
 
 
+def apple_nonce_required() -> bool:
+    """Whether ``/auth/apple/token`` must carry the raw Sign in with Apple nonce.
+
+    Off by default (``APPLE_SIGNIN_REQUIRE_NONCE``) so app builds that predate
+    the nonce keep signing in; such sign-ins are logged instead. Turn it on
+    once every supported app build sends one.
+    """
+    return os.environ.get("APPLE_SIGNIN_REQUIRE_NONCE", "").strip().lower() in _TRUTHY
+
+
 def get_public_base_url() -> str | None:
     """The app's public origin from ``PUBLIC_BASE_URL``, without a trailing slash.
 
