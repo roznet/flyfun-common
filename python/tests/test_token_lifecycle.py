@@ -193,6 +193,41 @@ def test_refresh_reuse_within_grace_is_refused_but_keeps_grant(db_session, oauth
     assert _refresh(oauth_tc, client, first.json()["refresh_token"]).status_code == 200
 
 
+def test_refresh_reuse_same_second_with_rounded_stamp_keeps_grant(db_session, oauth_tc):
+    """MySQL DATETIME rounds the rotation stamp to the second, so it can sit up
+    to 0.5 s after the retry's ``now``. That is still a retry, not theft."""
+    client = _client(db_session)
+    _, rt = _grant(db_session, client)
+    first = _refresh(oauth_tc, client, rt)
+    assert first.status_code == 200
+    new_rt = first.json()["refresh_token"]
+
+    # What MySQL would have stored: the stamp rounded up into the future.
+    old_row = db_session.query(OAuthRefreshTokenRow).filter_by(token_hash=hash_token(rt)).one()
+    old_row.expires_at = datetime.now(timezone.utc) + timedelta(milliseconds=500)
+    db_session.commit()
+
+    again = _refresh(oauth_tc, client, rt)
+    assert again.status_code == 400
+    # Not treated as reuse: the chain the first refresh issued survives.
+    assert _refresh(oauth_tc, client, new_rt).status_code == 200
+
+
+def test_refresh_reuse_of_outright_revoked_token_still_revokes_grant(db_session, oauth_tc):
+    """The slack must not cover a token revoked outright, whose expiry is its
+    real one, far in the future."""
+    client = _client(db_session)
+    _, rt = _grant(db_session, client)
+    _, other_rt = _grant(db_session, client)
+    row = db_session.query(OAuthRefreshTokenRow).filter_by(token_hash=hash_token(rt)).one()
+    row.revoked = True
+    db_session.commit()
+
+    assert _refresh(oauth_tc, client, rt).status_code == 400
+    # Reuse detection fired: the client's other chain is revoked too.
+    assert _refresh(oauth_tc, client, other_rt).status_code == 400
+
+
 def test_refresh_reuse_after_grace_revokes_the_grant(db_session, oauth_tc, monkeypatch):
     client = _client(db_session)
     _, rt = _grant(db_session, client)

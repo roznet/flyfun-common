@@ -44,6 +44,13 @@ _CODE_LIFETIME = timedelta(minutes=10)
 # of that client for that user is revoked; within it, the repeat is taken for
 # a client's retry or a concurrent refresh and only refused.
 REFRESH_REUSE_GRACE = timedelta(seconds=60)
+#: How far in the future a rotation stamp may sit and still count as a
+#: rotation. MySQL ``DATETIME`` without fractional seconds *rounds* (default
+#: sql_mode), so a rotation at 12:00:00.6 is stored as 12:00:01: a retry in
+#: the same second then sees the stamp up to 0.5 s ahead of ``now``. Without
+#: this slack that retry looked like theft and revoked the grant it had just
+#: been issued. A token revoked outright keeps its real expiry, days ahead.
+REFRESH_ROTATION_CLOCK_SLACK = timedelta(seconds=1)
 
 
 # --- Request / response models ---
@@ -916,7 +923,7 @@ def _handle_reused_refresh_token(
     rotated_at = _aware(rt.expires_at) if rt.expires_at else None
     recent_rotation = (
         rotated_at is not None
-        and timedelta(0) <= now - rotated_at <= REFRESH_REUSE_GRACE
+        and -REFRESH_ROTATION_CLOCK_SLACK <= now - rotated_at <= REFRESH_REUSE_GRACE
     )
     if not recent_rotation:
         from flyfun_common.tokens import revoke_oauth_grant
