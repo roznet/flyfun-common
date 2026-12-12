@@ -665,6 +665,31 @@ def test_consume_code_per_ip_limit_trips_in_prod(prod_env):
     assert 429 in statuses, statuses
 
 
+def test_consume_failures_count_towards_ip_limit(prod_env):
+    """Web /consume: a bad token is a 400, and that attempt must stay
+    recorded (get_db rolls back on the 400) so the per-IP limit trips."""
+    from flyfun_common.db.engine import SessionLocal
+    from flyfun_common.db.models import MagicLinkConsumeAttemptRow
+
+    client = TestClient(_build_app(send_callback=lambda *a, **k: None))
+    r = client.post("/auth/magic-link/consume", json={"token": "nope"},
+                    follow_redirects=False)
+    assert r.status_code == 400
+    session = SessionLocal()
+    try:
+        assert session.query(MagicLinkConsumeAttemptRow).count() == 1
+    finally:
+        session.close()
+
+    statuses = [
+        client.post("/auth/magic-link/consume", json={"token": f"nope{i}"},
+                    follow_redirects=False).status_code
+        for i in range(8)
+    ]
+    assert 429 in statuses, statuses
+    assert statuses[-1] == 429
+
+
 def test_client_ip_prefers_real_ip_then_rightmost_xff():
     """The leftmost X-Forwarded-For is client-spoofable; we must trust
     X-Real-IP or the rightmost (proxy-appended) XFF token instead."""

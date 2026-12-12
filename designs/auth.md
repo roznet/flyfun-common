@@ -109,7 +109,7 @@ The OAuth side links too, more strictly: `_find_or_create_user` falls back to `a
 - per IP:   10 / hour on `/magic-link/request`
 - per IP:    5 / minute on `/magic-link/consume*`
 
-Counters run as `count(*)` over `magic_link_tokens.created_at` (for /request) and `magic_link_consume_attempts.attempted_at` (for /consume). No separate counter table.
+Counters run as `count(*)` over `magic_link_tokens.created_at` (for /request) and `magic_link_consume_attempts.attempted_at` (for /consume). No separate counter table. A consume attempt is committed before the token or code is checked (`_charge_consume_attempt`): `get_db` rolls back when the handler raises, so a failed attempt that was only flushed used to vanish with its 400 and the per-IP limit never saw failures (fixed for `/consume` in 0.6.18; `/consume-code` already committed).
 
 **Signup limits** (`signup_guard.py`, new accounts only, skipped when `is_dev_mode()`). Added after a scanner opened 7 accounts in 3 h from one IP on one catch-all domain: magic-link verification proves nothing on a catch-all mailbox, and nothing capped *new accounts*.
 

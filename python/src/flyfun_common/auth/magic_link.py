@@ -366,9 +366,7 @@ def build_magic_link_router(
         db: Session = Depends(get_db, scope="function"),
     ):
         ip = _client_ip(request)
-        record_consume_attempt(db, ip)
-        if not check_ip_consume_rate(db, ip):
-            raise HTTPException(status_code=429, detail="Too many attempts")
+        _charge_consume_attempt(db, ip)
 
         row = (
             db.query(MagicLinkTokenRow)
@@ -422,9 +420,7 @@ def build_magic_link_router(
     ):
         """iOS flow. Returns the JWT in JSON; no cookie set."""
         ip = _client_ip(request)
-        record_consume_attempt(db, ip)
-        if not check_ip_consume_rate(db, ip):
-            raise HTTPException(status_code=429, detail="Too many attempts")
+        _charge_consume_attempt(db, ip)
 
         email_lower = normalize_email(body.email)
         code_hash = _sha256(body.code.strip())
@@ -459,8 +455,7 @@ def build_magic_link_router(
             # Wrong code: charge an attempt against every live candidate and
             # burn any that reaches the cap. Commit BEFORE raising — get_db
             # rolls back on HTTPException, which would otherwise erase the
-            # counter (and the per-IP attempt row) and leave the OTP
-            # effectively unthrottled.
+            # counter and leave the OTP effectively unthrottled.
             for r in candidates:
                 r.attempt_count = (r.attempt_count or 0) + 1
                 if r.attempt_count >= MAX_OTP_ATTEMPTS:
@@ -489,6 +484,20 @@ def build_magic_link_router(
         return JSONResponse({"token": jwt_token, "user_id": user.id})
 
     return router
+
+
+def _charge_consume_attempt(db: Session, ip: str | None) -> None:
+    """Count a ``/magic-link/consume*`` attempt against ``ip``; 429 over the limit.
+
+    The attempt row is committed at once, before any outcome is known:
+    ``get_db`` rolls back when the handler raises, so a row merely flushed
+    would vanish with every 400 (wrong token, wrong code) and failures, the
+    attempts the limit exists for, would never count.
+    """
+    record_consume_attempt(db, ip)
+    db.commit()
+    if not check_ip_consume_rate(db, ip):
+        raise HTTPException(status_code=429, detail="Too many attempts")
 
 
 # Local copy of the cookie helper -- avoid importing it from router.py to
