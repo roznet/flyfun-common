@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import Callable
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import Table, create_engine, delete, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -122,7 +123,16 @@ def ensure_dev_user(session: Session) -> None:
         logger.info("Dev user created: %s", DEV_USER_ID)
 
 
-def find_orphaned_user_ids(db: Session, model: type, user_id_col: str = "user_id") -> list[str]:
+def _user_id_column(model_or_table, user_id_col: str):
+    """The user-id column of a mapped class or a Core ``Table``."""
+    if isinstance(model_or_table, Table):
+        return model_or_table.c[user_id_col]
+    return getattr(model_or_table, user_id_col)
+
+
+def find_orphaned_user_ids(
+    db: Session, model: type | Table, user_id_col: str = "user_id"
+) -> list[str]:
     """Return user IDs referenced in *model* that no longer exist in the users table.
 
     Usage::
@@ -135,16 +145,90 @@ def find_orphaned_user_ids(db: Session, model: type, user_id_col: str = "user_id
 
     Args:
         db: SQLAlchemy session.
-        model: Any mapped class with a ``user_id`` column.
+        model: A mapped class or a Core ``Table`` with a user-id column.
         user_id_col: Column name on *model* that holds the user ID
                      (default ``"user_id"``).
+
+    Rows with a NULL or empty user id belong to no one and are not reported.
     """
-    col = getattr(model, user_id_col)
+    col = _user_id_column(model, user_id_col)
     rows = (
         db.query(col)
         .distinct()
         .outerjoin(UserRow, col == UserRow.id)
-        .filter(UserRow.id.is_(None))
+        .filter(UserRow.id.is_(None), col.is_not(None), col != "")
         .all()
     )
     return [r[0] for r in rows]
+
+
+def purge_orphans(
+    db: Session,
+    model: type | Table,
+    user_id_col: str = "user_id",
+    *,
+    on_orphan: Callable[[str], None] | None = None,
+    batch_size: int = 500,
+) -> list[str]:
+    """Delete this app's rows for users that no longer exist; return their ids.
+
+    Account deletion runs only the ``on_delete_user`` of the app it was
+    requested from, then deletes the shared ``users`` row: every other app's
+    user-keyed rows (and files) are left behind. Each app calls this for each
+    of its user-keyed tables, at startup and from its periodic retention loop,
+    to catch up with deletions made elsewhere (see ``designs/db.md``).
+
+    ``on_orphan(user_id)``, if given, runs for each orphaned id *before* its
+    rows go, to remove what the database doesn't hold (files on disk, cache
+    entries). It must be idempotent: if it raises, that id is logged and its
+    rows are kept, so the next run retries; and if the caller's transaction
+    rolls back after it ran, it runs again next time.
+
+    Does nothing (and logs a warning) when the ``users`` table is empty: an
+    app pointed at the wrong or a fresh database would otherwise see every
+    row as orphaned. The table must live in the same database as ``users``.
+    The caller commits.
+    """
+    if db.query(UserRow.id).limit(1).first() is None:
+        logger.warning(
+            "purge_orphans(%s): users table is empty, refusing to purge",
+            _table_name(model),
+        )
+        return []
+
+    col = _user_id_column(model, user_id_col)
+    table = col.table
+    purged: list[str] = []
+    for user_id in find_orphaned_user_ids(db, model, user_id_col):
+        if on_orphan is not None:
+            try:
+                on_orphan(user_id)
+            except Exception:
+                logger.exception(
+                    "purge_orphans(%s): on_orphan failed for %s; rows kept",
+                    _table_name(model), user_id,
+                )
+                continue
+        purged.append(user_id)
+
+    deleted = 0
+    for i in range(0, len(purged), batch_size):
+        batch = purged[i : i + batch_size]
+        result = db.execute(
+            delete(table)
+            .where(col.in_(batch))
+            .execution_options(synchronize_session=False)
+        )
+        deleted += result.rowcount or 0
+    if purged:
+        logger.info(
+            "purge_orphans(%s): deleted %d rows of %d deleted users",
+            _table_name(model), deleted, len(purged),
+        )
+    return purged
+
+
+def _table_name(model: type | Table) -> str:
+    if isinstance(model, Table):
+        return model.name
+    return getattr(model, "__tablename__", repr(model))

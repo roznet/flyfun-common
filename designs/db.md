@@ -198,56 +198,57 @@ data.  However, if the deletion is triggered from one service and another
 service also holds app-specific data for that user, the second service's data
 becomes orphaned.
 
-### Detecting orphaned data
+A deletion made on weather therefore leaves forms' rows behind, and one made on
+forms leaves weather's (files on disk included). The shared `users` table is the
+source of truth: a `user_id` that is not in it belongs to a deleted account.
 
-`find_orphaned_user_ids(db, Model)` returns user IDs that appear in a given
-model's table but no longer exist in the `users` table:
+### Purging orphaned data (`purge_orphans`, 0.6.18)
 
-```python
-from flyfun_common.db import find_orphaned_user_ids, SessionLocal
-from myapp.models import UsageRow, FlightRow
-
-session = SessionLocal()
-orphaned = find_orphaned_user_ids(session, UsageRow)
-# → ["deleted-user-abc", "deleted-user-xyz"]
-```
-
-### Implementing cleanup in each service
-
-Each service should run a periodic cleanup job (e.g. daily cron, startup task,
-or background worker) that checks its own tables for orphaned user data and
-deletes it:
+Each app sweeps its own user-keyed tables, **at startup and from its periodic
+retention loop** (daily is enough):
 
 ```python
-from flyfun_common.db import find_orphaned_user_ids, SessionLocal
+from flyfun_common.db import SessionLocal, purge_orphans
 
-def cleanup_orphaned_data():
-    """Remove app-specific data for users that no longer exist."""
+def purge_deleted_users_data() -> None:
     db = SessionLocal()
     try:
-        for model in [UsageRow, FlightRow]:  # all app-specific models
-            orphaned = find_orphaned_user_ids(db, model)
-            if orphaned:
-                db.query(model).filter(model.user_id.in_(orphaned)).delete(
-                    synchronize_session=False
-                )
-                logger.info("Cleaned up %d orphaned rows from %s",
-                            len(orphaned), model.__tablename__)
+        # Files first, per user, then the rows that point at them.
+        purge_orphans(db, PackRow, on_orphan=lambda uid: shutil.rmtree(user_dir(uid), ignore_errors=True))
+        for model in (UsageRow, FlightRow):          # every user-keyed table
+            purge_orphans(db, model)                 # user_id_col="user_id" by default
+        purge_orphans(db, live_delivery_table, "owner_id")   # Core Table works too
         db.commit()
     finally:
         db.close()
 ```
 
+- Returns the purged user ids and logs the row count. The caller commits.
+- `on_orphan(user_id)` runs before that user's rows are deleted, for what the
+  database doesn't hold (files, caches). It must be idempotent: if it raises,
+  the id is logged and its rows are kept so the next run retries; a rollback
+  after it ran makes it run again.
+- Rows with a NULL or empty user id are not orphans (anonymous rows).
+- Refuses (warning, nothing deleted) when the `users` table is empty, so an app
+  pointed at the wrong or a fresh database doesn't wipe its own tables.
+- The table must be in the same database as `users` (a join decides). Tables with
+  `ON DELETE CASCADE` to `users.id` don't need it on MySQL; sweep them anyway if
+  the FK isn't verified on prod.
+- Keep `on_delete_user` for the app's own deletions: it removes data at once,
+  in the deletion's transaction. The sweep covers deletions made from other apps.
+
+`find_orphaned_user_ids(db, Model, user_id_col="user_id")` is the read-only part
+(which ids would go), for reports or a dry run.
+
 ### Guidelines
 
-- **Each app owns its cleanup**: flyfun-common provides the detection utility;
-  each app decides which tables to scan and how often.
-- **Run periodically**: A daily schedule is sufficient — orphaned data is
-  harmless in the short term since it's only accessible by authenticated user
-  ID.
-- **Log deletions**: Always log what was removed for auditing.
-- **No new tables needed**: The `users` table is the source of truth — if a
-  `user_id` isn't in `users`, the data is orphaned.
+- **Each app owns its cleanup**: flyfun-common provides `purge_orphans`; each app
+  lists its user-keyed tables and file locations.
+- **Run at startup and periodically**: orphaned rows are unreachable (no user can
+  authenticate as a deleted id), so the delay only matters for the privacy
+  promise that deletion removes the data; a daily sweep keeps it.
+- **List every new user-keyed table** in the sweep when it is added.
+- **Not the shared tables**: `cost_ledger` and `signup_events` rows are kept on purpose after deletion (audit, signup limits); the library already cleans the other shared tables.
 
 ## Key Choices
 

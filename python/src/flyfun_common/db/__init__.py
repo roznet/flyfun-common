@@ -16,6 +16,7 @@ from flyfun_common.db.engine import (
     init_shared_db,
     ensure_dev_user,
     find_orphaned_user_ids,
+    purge_orphans,
     SessionLocal,
     DEV_USER_ID,
 )
@@ -57,6 +58,7 @@ __all__ = [
     "init_shared_db",
     "ensure_dev_user",
     "find_orphaned_user_ids",
+    "purge_orphans",
     "SessionLocal",
     "DEV_USER_ID",
     "get_db",

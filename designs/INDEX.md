@@ -15,7 +15,7 @@ Key exports: `create_auth_router`, `signup_activity`, `derive_secret`, `session_
 
 ### db
 Shared SQLAlchemy models (UserRow, ApiTokenRow, CostLedgerRow, DonationRow), database engine singleton, and FastAPI dependencies for session management and authentication.
-Key exports: `UserRow`, `ApiTokenRow`, `Base`, `get_db`, `current_user_id`, `require_first_party_session`, `init_shared_db`, `ensure_dev_user`, `SessionLocal`; token lifecycle in `flyfun_common.tokens` (`issue_api_token`, `revoke_api_token`, `revoke_user_credentials`)
+Key exports: `UserRow`, `ApiTokenRow`, `Base`, `get_db`, `current_user_id`, `require_first_party_session`, `init_shared_db`, `ensure_dev_user`, `SessionLocal`, `bump_session_epoch`, `purge_orphans`, `find_orphaned_user_ids`; token lifecycle in `flyfun_common.tokens` (`issue_api_token`, `revoke_api_token`, `revoke_user_credentials`)
 → Full doc: db.md
 
 ### payments
