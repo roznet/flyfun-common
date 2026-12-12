@@ -57,6 +57,7 @@ from flyfun_common.auth.signup_guard import (
 )
 from flyfun_common.auth.users import normalize_email, users_with_email
 from flyfun_common.db.deps import (
+    bump_session_epoch,
     current_user_id,
     get_db,
     require_first_party_session,
@@ -718,7 +719,7 @@ def create_auth_router(
         user = db.get(UserRow, user_id)
         if user is None:
             raise HTTPException(status_code=401, detail="User not found")
-        user.tokens_valid_after = datetime.now(timezone.utc)
+        bump_session_epoch(user)
         counts = revoke_user_credentials(db, user_id)
         logger.info(
             "logout-all for user %s: revoked %d access, %d refresh tokens",

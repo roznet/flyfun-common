@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import threading
 import time
@@ -395,30 +396,63 @@ def _decode_user_id(
     return cred.user_id, cred.token_iat, cred.scope
 
 
-def _is_session_revoked(user: UserRow, token_iat: int | None) -> bool:
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _epoch_second(user: UserRow) -> int | None:
+    """The user's session epoch as whole epoch seconds, rounded *up*.
+
+    Credentials carry second resolution (a JWT ``iat`` is an integer, MySQL
+    ``DATETIME`` without fsp drops the fraction), so a credential issued in the
+    same second as the epoch can't be ordered against it. Rounding up treats
+    it as issued before: revocation never misses a token minted just before
+    "log out everywhere". ``bump_session_epoch`` stores whole seconds, so the
+    rounding only matters for epochs written by older versions.
+    """
+    if user.tokens_valid_after is None:
+        return None
+    return math.ceil(_as_utc(user.tokens_valid_after).timestamp())
+
+
+def _is_session_revoked(user: UserRow, token_iat: int | float | None) -> bool:
     """True if a JWT issued at ``token_iat`` predates the user's revocation
     epoch (set on "log out everywhere" / suspected compromise)."""
-    if token_iat is None or user.tokens_valid_after is None:
+    epoch = _epoch_second(user)
+    if token_iat is None or epoch is None:
         return False
-    valid_after = user.tokens_valid_after
-    if valid_after.tzinfo is None:
-        valid_after = valid_after.replace(tzinfo=timezone.utc)
-    return token_iat < valid_after.timestamp()
+    return math.floor(token_iat) < epoch
 
 
 def issued_before_epoch(user: UserRow, issued_at: datetime | None) -> bool:
     """True if a credential stored at ``issued_at`` predates the user's
     session epoch (``tokens_valid_after``). Used for ``ff_`` and OAuth tokens,
-    whose rows carry a ``created_at`` instead of a JWT ``iat``."""
-    if issued_at is None or user.tokens_valid_after is None:
+    whose rows carry a ``created_at`` instead of a JWT ``iat``. Same second
+    resolution as the JWT check (see ``_epoch_second``)."""
+    epoch = _epoch_second(user)
+    if issued_at is None or epoch is None:
         return False
-    valid_after = user.tokens_valid_after
-    if valid_after.tzinfo is None:
-        valid_after = valid_after.replace(tzinfo=timezone.utc)
-    if issued_at.tzinfo is None:
-        issued_at = issued_at.replace(tzinfo=timezone.utc)
-    # Second resolution: MySQL DATETIME without fsp truncates both values.
-    return int(issued_at.timestamp()) < int(valid_after.timestamp())
+    return math.floor(_as_utc(issued_at).timestamp()) < epoch
+
+
+def bump_session_epoch(user: UserRow, now: datetime | None = None) -> datetime:
+    """Revoke every session JWT and ``ff_`` token issued to ``user`` until now.
+
+    Sets ``tokens_valid_after`` to the start of the *next* whole second. Every
+    credential issued up to now, including earlier in the current second, then
+    predates it whatever the database does with fractions (MySQL ``DATETIME``
+    rounds them, which could land the epoch before a token minted in the same
+    second). The cost: a sign-in completed within the same second is refused
+    and has to be repeated. Use this rather than assigning the column
+    (``/auth/logout-all``, an admin "revoke sessions", suspension). Returns the
+    new epoch. The caller commits.
+    """
+    now = _as_utc(now or datetime.now(timezone.utc))
+    epoch = datetime.fromtimestamp(math.floor(now.timestamp()) + 1, tz=timezone.utc)
+    current = user.tokens_valid_after
+    if current is None or _as_utc(current) < epoch:
+        user.tokens_valid_after = epoch
+    return _as_utc(user.tokens_valid_after)
 
 
 def _credential_revoked(user: UserRow, cred: _Credential) -> bool:

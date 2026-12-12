@@ -511,6 +511,83 @@ def test_session_epoch_allows_post_epoch_token(epoch_app):
     assert client.get("/protected").status_code == 200
 
 
+def _user_with_epoch(value):
+    from flyfun_common.db.models import UserRow
+
+    return UserRow(id="x", tokens_valid_after=value)
+
+
+def test_bump_session_epoch_is_next_whole_second():
+    from flyfun_common.db.deps import bump_session_epoch
+
+    user = _user_with_epoch(None)
+    now = datetime(2026, 12, 12, 10, 0, 0, 700000, tzinfo=timezone.utc)
+    epoch = bump_session_epoch(user, now)
+    assert epoch == datetime(2026, 12, 12, 10, 0, 1, tzinfo=timezone.utc)
+    # An exact second still moves to the next one.
+    user = _user_with_epoch(None)
+    exact = datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc)
+    assert bump_session_epoch(user, exact) == exact + timedelta(seconds=1)
+    # Never backwards.
+    assert bump_session_epoch(user, exact - timedelta(hours=1)) == exact + timedelta(seconds=1)
+
+
+@pytest.mark.parametrize("fraction", [0, 300000, 999999])
+def test_token_minted_in_the_epoch_second_is_revoked(fraction):
+    """A JWT iat is whole seconds: one minted earlier in the same second as
+    "log out everywhere" must be revoked, even at an exact second (where
+    the old ``iat < epoch`` with epoch = now let it through) and whatever
+    MySQL does with the fraction."""
+    from flyfun_common.db.deps import (
+        _is_session_revoked, bump_session_epoch, issued_before_epoch,
+    )
+
+    second = datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc)
+    now = second + timedelta(microseconds=fraction)
+    user = _user_with_epoch(None)
+    bump_session_epoch(user, now)
+    # MySQL DATETIME keeps whole seconds: the stored epoch is unchanged.
+    user.tokens_valid_after = user.tokens_valid_after.replace(tzinfo=None)
+
+    iat = int(second.timestamp())
+    assert _is_session_revoked(user, iat)
+    assert issued_before_epoch(user, now)
+    # The next second is after the epoch: a fresh sign-in works.
+    assert not _is_session_revoked(user, iat + 1)
+    assert not issued_before_epoch(user, second + timedelta(seconds=1))
+
+
+def test_legacy_fractional_epoch_rounds_up():
+    """Epochs stored with a fraction by older versions: a credential from
+    that second counts as before it."""
+    from flyfun_common.db.deps import _is_session_revoked, issued_before_epoch
+
+    second = datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc)
+    user = _user_with_epoch(second + timedelta(milliseconds=400))
+    iat = int(second.timestamp())
+    assert _is_session_revoked(user, iat)
+    assert issued_before_epoch(user, second + timedelta(milliseconds=900))
+    assert not _is_session_revoked(user, iat + 1)
+
+
+def test_logout_all_revokes_token_from_the_same_second(epoch_app):
+    """End to end: a session minted just before the bump is refused."""
+    from flyfun_common.db.deps import bump_session_epoch
+    from flyfun_common.db.engine import SessionLocal
+    from flyfun_common.db.models import UserRow
+
+    client = TestClient(epoch_app)
+    client.cookies.set(COOKIE_NAME, _forge_token("epoch-secret", exp_in=timedelta(days=20)))
+    assert client.get("/protected").status_code == 200
+    s = SessionLocal()
+    try:
+        bump_session_epoch(s.get(UserRow, "u1"))
+        s.commit()
+    finally:
+        s.close()
+    assert client.get("/protected").status_code == 401
+
+
 def test_middleware_does_not_refresh_on_rejected_response():
     """A near-expiry token on a 401 response must NOT be rolled forward —
     otherwise revocation could be defeated by the refresh in its window."""

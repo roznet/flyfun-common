@@ -51,6 +51,7 @@ After extracting user ID, production mode also checks `users.approved` → 403 i
 
 - `revoke_api_token(db, row)` — revoke one token and the refresh tokens issued with it. Use it wherever a user or admin revokes a single token; the refresh grant also refuses a refresh token whose access token is revoked, so an OAuth app stays disconnected either way.
 - `revoke_oauth_grant(db, user_id, client_id)` — disconnect one OAuth client.
+- `bump_session_epoch(user)` (`flyfun_common.db`) — the one way to set `users.tokens_valid_after`: the start of the next whole second. Credentials have second resolution (integer JWT `iat`; MySQL `DATETIME` without fsp rounds fractions), so an epoch of "now" could land at or before a token minted earlier in the same second and miss it. The checks compare whole seconds and round a stored epoch up, so a credential from the epoch's second always counts as before it (older fractional epochs included). Cost: a sign-in completed in the same second as the bump is refused once. Use it for logout-all, admin "revoke sessions" and suspension instead of assigning the column.
 - `revoke_user_credentials(db, user_id)` — every refresh token, access token, pending authorization code and (by default) `ff_` token. `/auth/logout-all` calls it after bumping the epoch.
 - `issue_api_token(db, user_id, name, ...)` — user API tokens with an expiry (`DEFAULT_API_TOKEN_TTL`, 365 days), a cap on live tokens (409) and on creations per 24 h (429), counted under a lock on the user row. OAuth access tokens do not count towards the cap.
 

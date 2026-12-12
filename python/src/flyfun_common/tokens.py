@@ -68,7 +68,8 @@ def revoke_user_credentials(
     OAuth refresh tokens and access tokens, pending authorization codes
     (deleted), and, with ``include_api_tokens``, every other ``ff_`` token
     the user holds. Session JWTs are revoked separately by bumping
-    ``users.tokens_valid_after`` (see ``/auth/logout-all``). Returns counts.
+    ``users.tokens_valid_after`` with ``db.deps.bump_session_epoch`` (see
+    ``/auth/logout-all``). Returns counts.
     """
     refresh = db.execute(
         update(OAuthRefreshTokenRow)

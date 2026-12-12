@@ -35,6 +35,7 @@ def __getattr__(name: str):
         "require_first_party_session",
         "optional_first_party_user_id",
         "register_passive_paths",
+        "bump_session_epoch",
     ):
         from flyfun_common.db import deps
 
@@ -68,4 +69,5 @@ __all__ = [
     "require_first_party_session",
     "optional_first_party_user_id",
     "register_passive_paths",
+    "bump_session_epoch",
 ]
