@@ -91,6 +91,17 @@ def get_public_base_url() -> str | None:
         or parsed.fragment
     ):
         raise ValueError(f"PUBLIC_BASE_URL must be an origin like https://host, got {raw!r}")
+    # The value is compared byte for byte with the redirect URIs registered at
+    # Google/Apple/Autorouter, so refuse forms that name the same origin
+    # differently: credentials, or the scheme's default port spelled out.
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError(f"PUBLIC_BASE_URL must not contain credentials, got {raw!r}")
+    port = parsed.port  # ValueError on a non-numeric or out-of-range port
+    if port is not None and port == {"https": 443, "http": 80}[parsed.scheme]:
+        raise ValueError(
+            f"PUBLIC_BASE_URL must not spell out the default port {port}: use "
+            f"{parsed.scheme}://{parsed.hostname}"
+        )
     if parsed.scheme != "https" and not is_dev_mode():
         raise ValueError("PUBLIC_BASE_URL must use https in production")
     return raw

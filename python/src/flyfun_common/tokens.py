@@ -13,7 +13,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, update
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
 from flyfun_common.admin import generate_api_token, hash_token
@@ -165,8 +165,13 @@ def issue_api_token(
     # whole database on write anyway).
     db.query(UserRow).filter(UserRow.id == user_id).with_for_update().first()
 
+    # The counts below are *locking* reads. Under REPEATABLE READ (prod MySQL)
+    # a plain SELECT reads the snapshot the transaction opened at its first
+    # read (the auth check, before the lock), so it would miss a token the
+    # other request committed while this one waited on the lock. A locking
+    # read always sees the latest committed rows. At most a handful of ids.
     if max_active is not None:
-        active = _active_manual_tokens(db, user_id, now).count()
+        active = len(_active_manual_tokens(db, user_id, now).with_entities(ApiTokenRow.id).with_for_update().all())
         if active >= max_active:
             raise HTTPException(
                 status_code=409,
@@ -176,15 +181,15 @@ def issue_api_token(
                 ),
             )
     if max_per_day is not None:
-        recent = (
-            db.query(func.count(ApiTokenRow.id))
+        recent = len(
+            db.query(ApiTokenRow.id)
             .filter(
                 ApiTokenRow.user_id == user_id,
                 ApiTokenRow.oauth_client_id.is_(None),
                 ApiTokenRow.created_at >= now - timedelta(days=1),
             )
-            .scalar()
-            or 0
+            .with_for_update()
+            .all()
         )
         if recent >= max_per_day:
             raise HTTPException(

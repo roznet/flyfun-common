@@ -288,6 +288,32 @@ def test_public_base_url_validation(monkeypatch):
     assert get_public_base_url() == "https://app.example.com"
 
 
+@pytest.mark.parametrize("value", [
+    "https://user:pw@app.example.com",
+    "https://user@app.example.com",
+    "https://app.example.com:443",
+    "https://app.example.com:notaport",
+])
+def test_public_base_url_refuses_misleading_origins(monkeypatch, value):
+    """Forms that would not match the registered provider redirect URIs."""
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("PUBLIC_BASE_URL", value)
+    with pytest.raises(ValueError):
+        get_public_base_url()
+
+
+def test_public_base_url_keeps_explicit_non_default_port(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://app.example.com:8443")
+    assert get_public_base_url() == "https://app.example.com:8443"
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "http://localhost:80")
+    with pytest.raises(ValueError):
+        get_public_base_url()
+    monkeypatch.setenv("PUBLIC_BASE_URL", "http://localhost:8000")
+    assert get_public_base_url() == "http://localhost:8000"
+
+
 def test_email_url_requires_base_url_in_production(monkeypatch):
     from starlette.requests import Request
 

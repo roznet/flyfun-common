@@ -213,9 +213,10 @@ def test_refresh_reuse_same_second_with_rounded_stamp_keeps_grant(db_session, oa
     assert _refresh(oauth_tc, client, new_rt).status_code == 200
 
 
-def test_refresh_reuse_of_outright_revoked_token_still_revokes_grant(db_session, oauth_tc):
-    """The slack must not cover a token revoked outright, whose expiry is its
-    real one, far in the future."""
+def test_refresh_reuse_of_outright_revoked_token_keeps_other_grants(db_session, oauth_tc):
+    """A token revoked outright (its chain ended on purpose) is refused on
+    replay, and the client's other, newer grant is left alone: e.g. a stale
+    worker after the user disconnected and reconnected the same client."""
     client = _client(db_session)
     _, rt = _grant(db_session, client)
     _, other_rt = _grant(db_session, client)
@@ -224,8 +225,22 @@ def test_refresh_reuse_of_outright_revoked_token_still_revokes_grant(db_session,
     db_session.commit()
 
     assert _refresh(oauth_tc, client, rt).status_code == 400
-    # Reuse detection fired: the client's other chain is revoked too.
-    assert _refresh(oauth_tc, client, other_rt).status_code == 400
+    assert _refresh(oauth_tc, client, other_rt).status_code == 200
+
+
+def test_refresh_reuse_after_disconnect_does_not_kill_reconnected_grant(db_session, oauth_tc):
+    """Disconnect (revoke_oauth_grant), reconnect, then the old token comes
+    back from a stale worker: refused, and the new connection survives."""
+    from flyfun_common.tokens import revoke_oauth_grant
+
+    client = _client(db_session)
+    _, old_rt = _grant(db_session, client)
+    revoke_oauth_grant(db_session, USER, client.id)
+    db_session.commit()
+    _, new_rt = _grant(db_session, client)
+
+    assert _refresh(oauth_tc, client, old_rt).status_code == 400
+    assert _refresh(oauth_tc, client, new_rt).status_code == 200
 
 
 def test_refresh_reuse_after_grace_revokes_the_grant(db_session, oauth_tc, monkeypatch):

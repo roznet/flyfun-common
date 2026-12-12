@@ -912,29 +912,32 @@ def _revoke_refresh_token(db: Session, rt: OAuthRefreshTokenRow) -> None:
 def _handle_reused_refresh_token(
     db: Session, rt: OAuthRefreshTokenRow, now: datetime
 ) -> JSONResponse:
-    """A revoked refresh token came back. Refuse it; if it was rotated more
-    than ``REFRESH_REUSE_GRACE`` ago (or revoked outright), also revoke every
-    token this client holds for this user, since one copy of the chain is
-    in the wrong hands.
+    """A revoked refresh token came back. Always refuse it. If it was
+    *rotated* more than ``REFRESH_REUSE_GRACE`` ago, also revoke every token
+    this client holds for this user: the chain it came from lives on, so one
+    copy of it is in the wrong hands.
 
     Rotation stamps the old row's ``expires_at`` with the rotation time (the
     row is dead, so its expiry has no other use), which dates *this* token's
-    rotation exactly, whatever other chains the client holds."""
+    rotation exactly, whatever other chains the client holds. A token revoked
+    *outright* (disconnect, logout-all, its access token revoked) keeps its real
+    expiry, in the future: its chain was ended on purpose and nothing continues
+    it, so a replay is only refused. Escalating there would revoke the user's
+    newer grants from the same client, e.g. after they reconnect it."""
     rotated_at = _aware(rt.expires_at) if rt.expires_at else None
-    recent_rotation = (
-        rotated_at is not None
-        and -REFRESH_ROTATION_CLOCK_SLACK <= now - rotated_at <= REFRESH_REUSE_GRACE
-    )
-    if not recent_rotation:
-        from flyfun_common.tokens import revoke_oauth_grant
+    if rotated_at is None or rotated_at > now + REFRESH_ROTATION_CLOCK_SLACK:
+        return _invalid_grant("Invalid refresh token")  # revoked outright
+    if now - rotated_at <= REFRESH_REUSE_GRACE:
+        return _invalid_grant("Invalid refresh token")  # retry / parallel refresh
+    from flyfun_common.tokens import revoke_oauth_grant
 
-        counts = revoke_oauth_grant(db, rt.user_id, rt.client_id)
-        logger.warning(
-            "Revoked refresh token reused for client %s user %s; "
-            "revoked the grant (%d refresh, %d access)",
-            rt.client_id, rt.user_id,
-            counts["refresh_tokens"], counts["access_tokens"],
-        )
+    counts = revoke_oauth_grant(db, rt.user_id, rt.client_id)
+    logger.warning(
+        "Rotated refresh token reused for client %s user %s; "
+        "revoked the grant (%d refresh, %d access)",
+        rt.client_id, rt.user_id,
+        counts["refresh_tokens"], counts["access_tokens"],
+    )
     return _invalid_grant("Invalid refresh token")
 
 
