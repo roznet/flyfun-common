@@ -56,6 +56,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from flyfun_common.auth.config import (
     get_allowed_callback_schemes,
@@ -394,7 +395,7 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
                 url=_app_callback_url(app_scheme, "authorized", code=code), status_code=302
             )
 
-        _store_token(db, user_id, token_data)
+        await run_in_threadpool(_store_token, db, user_id, token_data)
         logger.info("User %s linked Autorouter account", user_id)
 
         if destination.get("next"):
@@ -404,7 +405,7 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
         return RedirectResponse(url=redirect, status_code=302)
 
     @router.post("/autorouter/link-complete")
-    async def link_complete(
+    def link_complete(
         body: LinkCompleteRequest,
         user_id: str = Depends(require_first_party_session),
         db: Session = Depends(get_db, scope="function"),
@@ -431,7 +432,7 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
         return {"linked": True}
 
     @router.get("/autorouter/status")
-    async def status(
+    def status(
         user_id: str = Depends(current_user_id),
         db: Session = Depends(get_db, scope="function"),
     ):
@@ -444,7 +445,7 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
         }
 
     @router.post("/autorouter/unlink")
-    async def unlink(
+    def unlink(
         user_id: str = Depends(require_first_party_session),
         db: Session = Depends(get_db, scope="function"),
     ):

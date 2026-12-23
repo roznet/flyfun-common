@@ -66,6 +66,14 @@ def get_engine(db_url: str | None = None) -> Engine:
         connect_args["check_same_thread"] = False
         connect_args["timeout"] = 30
 
+    lock_wait = os.environ.get("MYSQL_LOCK_WAIT_TIMEOUT", "").strip()
+    if lock_wait and db_url.startswith("mysql"):
+        # Seconds a statement waits for a row lock (server default: 50) before
+        # it fails. Read as an int: it goes into a SQL statement.
+        connect_args["init_command"] = (
+            f"SET SESSION innodb_lock_wait_timeout = {int(lock_wait)}"
+        )
+
     pool_kwargs = {}
     if not db_url.startswith("sqlite"):
         pool_kwargs["pool_pre_ping"] = True

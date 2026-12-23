@@ -9,6 +9,7 @@ Supports three auth methods (in priority order):
 from __future__ import annotations
 
 import hashlib
+import inspect
 import logging
 import math
 import re
@@ -167,6 +168,30 @@ def find_request_scoped_db(app) -> list[str]:
         for label, dependant in _iter_route_dependants(app.routes)
         if _uses_request_scope(dependant)
     ]
+
+
+def find_event_loop_db(app) -> list[str]:
+    """List the routes of ``app`` whose ``async def`` handler takes ``get_db``.
+
+    Such a handler runs its queries on the event loop: while one waits for a
+    row lock, nothing else in the process moves, the commit that would release
+    the lock included. Write it as a plain ``def`` (FastAPI runs it in a
+    thread), or, if it has to ``await``, do its database work in
+    ``run_in_threadpool`` and list it in the app's test:
+    ``assert set(find_event_loop_db(app)) <= {"POST /webhook"}``.
+
+    Each entry is ``"METHODS path"``. ``async`` dependencies that take ``get_db``
+    count too; a session passed on by another dependency is not seen.
+    """
+
+    def _on_loop(dependant) -> bool:
+        if inspect.iscoroutinefunction(dependant.call) and any(
+            sub.call is get_db for sub in dependant.dependencies
+        ):
+            return True
+        return any(_on_loop(sub) for sub in dependant.dependencies)
+
+    return [label for label, dependant in _iter_route_dependants(app.routes) if _on_loop(dependant)]
 
 
 def _iter_route_dependants(routes, prefix: str = ""):

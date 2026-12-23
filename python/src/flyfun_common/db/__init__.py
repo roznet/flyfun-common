@@ -20,6 +20,7 @@ from flyfun_common.db.engine import (
     SessionLocal,
     DEV_USER_ID,
 )
+from flyfun_common.db.serial import serialized
 
 # Lazy imports to avoid circular dependency (deps → auth.config → auth → router → deps)
 
@@ -30,6 +31,7 @@ def __getattr__(name: str):
         "current_user_id",
         "optional_user_id",
         "find_request_scoped_db",
+        "find_event_loop_db",
         "register_broad_scope",
         "unregister_broad_scope",
         "register_scope_paths",
@@ -65,6 +67,8 @@ __all__ = [
     "current_user_id",
     "optional_user_id",
     "find_request_scoped_db",
+    "find_event_loop_db",
+    "serialized",
     "register_broad_scope",
     "unregister_broad_scope",
     "register_scope_paths",

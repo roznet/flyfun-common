@@ -37,6 +37,7 @@ from urllib.parse import urlencode, urlparse
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from flyfun_common.auth.config import (
@@ -61,6 +62,7 @@ from flyfun_common.auth.rate_limit import (
 )
 from flyfun_common.db.deps import get_db
 from flyfun_common.db.models import MagicLinkTokenRow, UserRow
+from flyfun_common.db.serial import serialized
 
 logger = logging.getLogger(__name__)
 
@@ -157,26 +159,32 @@ def _find_or_create_user_by_email(
     user = user_with_email(db, email_lower)
 
     if user is None:
+        created = False
         ip = _client_ip(request) if request is not None else None
-        guard_new_account(
-            db, provider="email", email=email_lower, ip=ip,
-            on_signup_refused=on_signup_refused,
-        )
-        user = UserRow(
-            id=str(uuid.uuid4()),
-            provider="email",
-            provider_sub=email_lower,
-            email=email_lower,
-            display_name=email_lower,
-            approved=True,
-        )
-        db.add(user)
-        db.flush()
-        record_new_account(
-            db, provider="email", email=email_lower, ip=ip, user_id=user.id
-        )
-        logger.info("New user created via email magic-link: %s", user.id)
-        if on_new_user and request is not None:
+        with serialized(db):
+            # Again, alone: a parallel sign-in may just have created it.
+            user = user_with_email(db, email_lower)
+            if user is None:
+                guard_new_account(
+                    db, provider="email", email=email_lower, ip=ip,
+                    on_signup_refused=on_signup_refused,
+                )
+                user = UserRow(
+                    id=str(uuid.uuid4()),
+                    provider="email",
+                    provider_sub=email_lower,
+                    email=email_lower,
+                    display_name=email_lower,
+                    approved=True,
+                )
+                db.add(user)
+                db.flush()
+                record_new_account(
+                    db, provider="email", email=email_lower, ip=ip, user_id=user.id
+                )
+                created = True
+                logger.info("New user created via email magic-link: %s", user.id)
+        if created and on_new_user and request is not None:
             try:
                 on_new_user(user, request, db)
             except Exception:
@@ -271,7 +279,7 @@ def build_magic_link_router(
     router = APIRouter(tags=["auth"])
 
     @router.post("/magic-link/request")
-    async def request_magic_link(
+    def request_magic_link(
         body: MagicLinkRequestBody,
         request: Request,
         db: Session = Depends(get_db, scope="function"),
@@ -311,26 +319,29 @@ def build_magic_link_router(
         # account-enumeration concern only applies to the "happy path"
         # response distinguishing existing vs. new accounts, which it
         # doesn't.
-        if not check_ip_request_rate(db, ip):
-            raise HTTPException(status_code=429, detail="Too many requests")
-        if not check_email_request_rate(db, email_lower):
-            raise HTTPException(status_code=429, detail="Too many requests")
-
+        #
+        # Checked and stored as one step, or parallel requests would all pass
+        # the check. Committed before the email goes out: it can take seconds.
         raw_token = secrets.token_urlsafe(32)
         otp_code = f"{secrets.randbelow(10**6):06d}"
-        now = _now()
+        with serialized(db):
+            if not check_ip_request_rate(db, ip):
+                raise HTTPException(status_code=429, detail="Too many requests")
+            if not check_email_request_rate(db, email_lower):
+                raise HTTPException(status_code=429, detail="Too many requests")
 
-        row = MagicLinkTokenRow(
-            id=str(uuid.uuid4()),
-            email=email_lower,
-            token_hash=_sha256(raw_token),
-            otp_code_hash=_sha256(otp_code),
-            created_at=now,
-            expires_at=now + TOKEN_TTL,
-            requested_ip=ip,
-        )
-        db.add(row)
-        db.flush()
+            now = _now()
+            db.add(
+                MagicLinkTokenRow(
+                    id=str(uuid.uuid4()),
+                    email=email_lower,
+                    token_hash=_sha256(raw_token),
+                    otp_code_hash=_sha256(otp_code),
+                    created_at=now,
+                    expires_at=now + TOKEN_TTL,
+                    requested_ip=ip,
+                )
+            )
 
         link = _build_verify_link(request, raw_token, body.next)
 
@@ -360,7 +371,7 @@ def build_magic_link_router(
         )
 
     @router.post("/magic-link/consume")
-    async def consume(
+    def consume(
         body: MagicLinkConsumeBody,
         request: Request,
         db: Session = Depends(get_db, scope="function"),
@@ -396,8 +407,10 @@ def build_magic_link_router(
                 url="/login.html?status=pending", status_code=302
             )
 
-        row.used_at = _now()
-        db.flush()
+        if not _claim(db, row):
+            raise HTTPException(
+                status_code=400, detail="Invalid or expired link"
+            )
 
         jwt_token = create_token(
             user.id, user.email, user.display_name, get_jwt_secret()
@@ -413,7 +426,7 @@ def build_magic_link_router(
         return response
 
     @router.post("/magic-link/consume-code")
-    async def consume_code(
+    def consume_code(
         body: MagicLinkConsumeCodeBody,
         request: Request,
         db: Session = Depends(get_db, scope="function"),
@@ -442,6 +455,11 @@ def build_magic_link_router(
         )
         # Same collation caveat as users.user_with_email: keep exact matches only.
         candidates = [r for r in candidates if r.email == email_lower]
+        # Charge the attempt BEFORE comparing, atomically: parallel guesses
+        # would otherwise all be compared before any of them is counted.
+        # Committed at once, because get_db rolls back on HTTPException.
+        candidates = [r for r in candidates if _charge_otp_attempt(db, r)]
+        db.commit()
         match = next(
             (
                 r
@@ -452,14 +470,19 @@ def build_magic_link_router(
             None,
         )
         if match is None:
-            # Wrong code: charge an attempt against every live candidate and
-            # burn any that reaches the cap. Commit BEFORE raising — get_db
-            # rolls back on HTTPException, which would otherwise erase the
-            # counter and leave the OTP effectively unthrottled.
+            # Wrong code: burn every candidate that has reached the cap.
+            # Commit BEFORE raising, as above.
             for r in candidates:
-                r.attempt_count = (r.attempt_count or 0) + 1
-                if r.attempt_count >= MAX_OTP_ATTEMPTS:
-                    r.used_at = now
+                db.execute(
+                    update(MagicLinkTokenRow)
+                    .where(
+                        MagicLinkTokenRow.id == r.id,
+                        MagicLinkTokenRow.used_at.is_(None),
+                        MagicLinkTokenRow.attempt_count >= MAX_OTP_ATTEMPTS,
+                    )
+                    .values(used_at=now)
+                    .execution_options(synchronize_session=False)
+                )
             db.commit()
             raise HTTPException(
                 status_code=400, detail="Invalid or expired code"
@@ -475,8 +498,10 @@ def build_magic_link_router(
                 status_code=403, detail="Account is pending approval"
             )
 
-        match.used_at = _now()
-        db.flush()
+        if not _claim(db, match):
+            raise HTTPException(
+                status_code=400, detail="Invalid or expired code"
+            )
 
         jwt_token = create_token(
             user.id, user.email, user.display_name, get_jwt_secret()
@@ -484,6 +509,34 @@ def build_magic_link_router(
         return JSONResponse({"token": jwt_token, "user_id": user.id})
 
     return router
+
+
+def _claim(db: Session, row: MagicLinkTokenRow) -> bool:
+    """Mark a sign-in token used. False if another request used it first.
+
+    Call it after the user row was written: ``delete_account`` locks in that
+    order too.
+    """
+    return db.execute(
+        update(MagicLinkTokenRow)
+        .where(MagicLinkTokenRow.id == row.id, MagicLinkTokenRow.used_at.is_(None))
+        .values(used_at=_now())
+        .execution_options(synchronize_session=False)
+    ).rowcount == 1
+
+
+def _charge_otp_attempt(db: Session, row: MagicLinkTokenRow) -> bool:
+    """Count one guess against ``row``. False if it has none left: don't compare."""
+    return db.execute(
+        update(MagicLinkTokenRow)
+        .where(
+            MagicLinkTokenRow.id == row.id,
+            MagicLinkTokenRow.used_at.is_(None),
+            MagicLinkTokenRow.attempt_count < MAX_OTP_ATTEMPTS,
+        )
+        .values(attempt_count=MagicLinkTokenRow.attempt_count + 1)
+        .execution_options(synchronize_session=False)
+    ).rowcount == 1
 
 
 def _charge_consume_attempt(db: Session, ip: str | None) -> None:

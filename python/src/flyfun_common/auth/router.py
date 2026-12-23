@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from flyfun_common.auth.config import (
     COOKIE_NAME,
@@ -74,6 +75,7 @@ from flyfun_common.db.models import (
 )
 # Imported from the models module rather than the ``oauth`` package: the
 # package __init__ pulls in oauth.router, which would import back into auth.
+from flyfun_common.db.serial import serialized
 from flyfun_common.oauth.models import (
     OAuthAuthorizationCodeRow,
     OAuthRefreshTokenRow,
@@ -269,40 +271,50 @@ def _find_or_create_user(
 
     Updates email/name on returning users if changed.
     """
-    user = (
-        db.query(UserRow)
-        .filter_by(provider=provider, provider_sub=provider_sub)
-        .first()
-    )
-    if user is None:
-        user = _user_to_link_by_email(db, provider, link_email)
-        if user is not None:
-            logger.info(
-                "Linked %s sign-in to existing %s user %s by email",
-                provider, user.provider, user.id,
-            )
-    if user is None:
-        ip = client_ip(request) if request is not None else None
-        guard_new_account(
-            db, provider=provider, email=email, ip=ip,
-            on_signup_refused=on_signup_refused,
+    def find() -> UserRow | None:
+        user = (
+            db.query(UserRow)
+            .filter_by(provider=provider, provider_sub=provider_sub)
+            .first()
         )
-        user = UserRow(
-            id=str(uuid.uuid4()),
-            provider=provider,
-            provider_sub=provider_sub,
-            email=email,
-            display_name=name,
-            approved=True,
-        )
-        db.add(user)
-        db.flush()
-        record_new_account(
-            db, provider=provider, email=email, ip=ip, user_id=user.id
-        )
-        logger.info("New user created via %s: %s", provider, user.id)
+        if user is None:
+            user = _user_to_link_by_email(db, provider, link_email)
+            if user is not None:
+                logger.info(
+                    "Linked %s sign-in to existing %s user %s by email",
+                    provider, user.provider, user.id,
+                )
+        return user
 
-        if on_new_user and request:
+    user = find()
+    if user is None:
+        created = False
+        ip = client_ip(request) if request is not None else None
+        with serialized(db):
+            # Again, alone: a parallel sign-in may just have created it.
+            user = find()
+            if user is None:
+                guard_new_account(
+                    db, provider=provider, email=email, ip=ip,
+                    on_signup_refused=on_signup_refused,
+                )
+                user = UserRow(
+                    id=str(uuid.uuid4()),
+                    provider=provider,
+                    provider_sub=provider_sub,
+                    email=email,
+                    display_name=name,
+                    approved=True,
+                )
+                db.add(user)
+                db.flush()
+                record_new_account(
+                    db, provider=provider, email=email, ip=ip, user_id=user.id
+                )
+                created = True
+                logger.info("New user created via %s: %s", provider, user.id)
+
+        if created and on_new_user and request:
             try:
                 on_new_user(user, request, db)
             except Exception:
@@ -545,13 +557,23 @@ def create_auth_router(
                 status_code=400, detail=f"No subject identifier from {provider}"
             )
 
+        # The database part runs in a thread: on the event loop, waiting for a
+        # row lock would stop the whole server.
+        return await run_in_threadpool(
+            _finish_callback, request, db, provider, provider_sub, email, name,
+            _linkable_email(provider, token.get("userinfo") or {}, email),
+        )
+
+    def _finish_callback(
+        request: Request, db: Session, provider: str, provider_sub: str,
+        email: str, name: str, link_email: str,
+    ) -> Response:
+        """Sign the user in and send them where this sign-in was heading."""
         user = _find_or_create_user(
             db, provider, provider_sub, email, name,
             on_new_user=on_new_user, request=request,
             on_signup_refused=on_signup_refused,
-            link_email=_linkable_email(
-                provider, token.get("userinfo") or {}, email
-            ),
+            link_email=link_email,
         )
 
         if not user.approved:
@@ -602,7 +624,7 @@ def create_auth_router(
         return response
 
     @router.post("/exchange")
-    async def exchange(
+    def exchange(
         body: ExchangeCodeRequest,
         request: Request,
         db: Session = Depends(get_db, scope="function"),
@@ -646,7 +668,7 @@ def create_auth_router(
     # --- Native iOS Sign in with Apple ---
 
     @router.post("/apple/token")
-    async def apple_token(
+    def apple_token(
         body: AppleTokenRequest,
         request: Request,
         db: Session = Depends(get_db, scope="function"),
@@ -739,7 +761,7 @@ def create_auth_router(
         return response
 
     @router.post("/logout-all")
-    async def logout_all(
+    def logout_all(
         user_id: str = Depends(require_first_party_session),
         db: Session = Depends(get_db, scope="function"),
     ):
@@ -771,7 +793,7 @@ def create_auth_router(
         return response
 
     @router.get("/me")
-    async def get_me(
+    def get_me(
         user_id: str = Depends(current_user_id), db: Session = Depends(get_db, scope="function")
     ):
         user = db.get(UserRow, user_id)
@@ -785,7 +807,7 @@ def create_auth_router(
         }
 
     @router.delete("/account", status_code=204)
-    async def delete_account(
+    def delete_account(
         user_id: str = Depends(require_first_party_session),
         db: Session = Depends(get_db, scope="function"),
     ):

@@ -29,6 +29,7 @@ from flyfun_common.db.deps import (
     optional_first_party_user_id,
 )
 from flyfun_common.db.models import ApiTokenRow, UserRow
+from flyfun_common.db.serial import serialized
 from flyfun_common.oauth.models import (
     OAuthAuthorizationCodeRow,
     OAuthClientRow,
@@ -405,44 +406,9 @@ def create_oauth_router(
     # ---- Dynamic Client Registration (RFC 7591) ----
 
     @router.post("/oauth/register")
-    async def register(
+    def register(
         body: RegisterRequest, request: Request, db: Session = Depends(get_db, scope="function")
     ):
-        # Throttle open registration (RFC 7591) so it can't be used as an
-        # unbounded DB-spam / phishing-client factory. Sliding windows over the
-        # natural oauth_clients log: per source IP, plus a global backstop.
-        client_ip = request.client.host if request.client else None
-        if not is_dev_mode():
-            window_start = datetime.now(timezone.utc) - timedelta(hours=1)
-            if client_ip:
-                ip_count = (
-                    db.query(func.count(OAuthClientRow.id))
-                    .filter(
-                        OAuthClientRow.registered_ip == client_ip,
-                        OAuthClientRow.created_at >= window_start,
-                    )
-                    .scalar()
-                    or 0
-                )
-                if ip_count >= register_rate_per_hour:
-                    raise HTTPException(
-                        status_code=429,
-                        detail="Too many client registrations from this address; "
-                        "try again later.",
-                    )
-            global_count = (
-                db.query(func.count(OAuthClientRow.id))
-                .filter(OAuthClientRow.created_at >= window_start)
-                .scalar()
-                or 0
-            )
-            if global_count >= register_global_per_hour:
-                raise HTTPException(
-                    status_code=429,
-                    detail="Client registration is temporarily unavailable; "
-                    "try again later.",
-                )
-
         # Validate redirect URIs
         for uri in body.redirect_uris:
             if not _validate_redirect_uri(uri):
@@ -461,15 +427,51 @@ def create_oauth_router(
         client_id = "mcp_" + secrets.token_urlsafe(16)
         client_secret = generate_api_token(prefix="mcp_secret_")
 
-        row = OAuthClientRow(
-            id=client_id,
-            client_secret_hash=hash_token(client_secret),
-            client_name=body.client_name,
-            redirect_uris_json=json.dumps(body.redirect_uris),
-            registered_ip=client_ip,
-        )
-        db.add(row)
-        db.flush()
+        client_ip = request.client.host if request.client else None
+        # Throttle open registration (RFC 7591) so it can't be used as an
+        # unbounded DB-spam / phishing-client factory. Sliding windows over the
+        # natural oauth_clients log: per source IP, plus a global backstop.
+        # Checked and stored as one step, or parallel requests would all pass.
+        with serialized(db):
+            if not is_dev_mode():
+                window_start = datetime.now(timezone.utc) - timedelta(hours=1)
+                if client_ip:
+                    ip_count = (
+                        db.query(func.count(OAuthClientRow.id))
+                        .filter(
+                            OAuthClientRow.registered_ip == client_ip,
+                            OAuthClientRow.created_at >= window_start,
+                        )
+                        .scalar()
+                        or 0
+                    )
+                    if ip_count >= register_rate_per_hour:
+                        raise HTTPException(
+                            status_code=429,
+                            detail="Too many client registrations from this address; "
+                            "try again later.",
+                        )
+                global_count = (
+                    db.query(func.count(OAuthClientRow.id))
+                    .filter(OAuthClientRow.created_at >= window_start)
+                    .scalar()
+                    or 0
+                )
+                if global_count >= register_global_per_hour:
+                    raise HTTPException(
+                        status_code=429,
+                        detail="Client registration is temporarily unavailable; "
+                        "try again later.",
+                    )
+
+            row = OAuthClientRow(
+                id=client_id,
+                client_secret_hash=hash_token(client_secret),
+                client_name=body.client_name,
+                redirect_uris_json=json.dumps(body.redirect_uris),
+                registered_ip=client_ip,
+            )
+            db.add(row)
 
         # Every client gets a secret, so a request for "none" (public client)
         # is answered with client_secret_post (RFC 7591 §3.2.1 lets the server
@@ -498,7 +500,7 @@ def create_oauth_router(
     # ---- Authorization Endpoint ----
 
     @router.get("/oauth/authorize")
-    async def authorize_get(
+    def authorize_get(
         request: Request,
         client_id: str,
         redirect_uri: str,
@@ -587,7 +589,7 @@ def create_oauth_router(
         )
 
     @router.post("/oauth/authorize")
-    async def authorize_post(
+    def authorize_post(
         request: Request,
         action: str = Form(...),
         client_id: str = Form(...),
@@ -668,7 +670,7 @@ def create_oauth_router(
     # ---- Token Endpoint ----
 
     @router.post("/oauth/token")
-    async def token(
+    def token(
         request: Request,
         grant_type: str = Form(...),
         db: Session = Depends(get_db, scope="function"),
