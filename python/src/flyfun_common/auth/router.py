@@ -35,6 +35,7 @@ from flyfun_common.auth.config import (
     get_allowed_callback_schemes,
     get_cookie_domain,
     get_jwt_secret,
+    get_jwt_secrets,
     get_session_cookie_attrs,
     is_dev_mode,
     get_public_base_url,
@@ -637,7 +638,7 @@ def create_auth_router(
         session token in the JSON body — never in a URL.
         """
         try:
-            claims = decode_exchange_code(body.code, get_jwt_secret())
+            claims = decode_exchange_code(body.code, get_jwt_secrets())
         except pyjwt.InvalidTokenError:
             raise HTTPException(status_code=400, detail="Invalid or expired code")
 

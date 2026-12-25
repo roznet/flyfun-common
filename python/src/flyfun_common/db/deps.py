@@ -25,7 +25,7 @@ from sqlalchemy import create_engine, or_, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from flyfun_common.auth.config import COOKIE_NAME, get_jwt_secret
+from flyfun_common.auth.config import COOKIE_NAME, get_jwt_secrets
 from flyfun_common.auth.jwt_utils import decode_session_token
 from flyfun_common.auth.middleware import mark_session_authenticated
 from flyfun_common.db.engine import DEV_USER_ID, SessionLocal, is_dev_mode
@@ -373,7 +373,7 @@ def _resolve_credential(request: Request, db: Session) -> _Credential:
     if is_dev_mode():
         return _Credential(DEV_USER_ID, None, None, "dev")
 
-    secret = get_jwt_secret()
+    secret = get_jwt_secrets()
 
     cookie = request.cookies.get(COOKIE_NAME)
     if cookie:

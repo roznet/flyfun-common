@@ -275,7 +275,7 @@ def purge_deleted_users_data() -> None:
 
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
-| `ENVIRONMENT` | No | `development` | Switches SQLite/MySQL |
+| `ENVIRONMENT` | Yes (0.6.20) | none | Switches SQLite/MySQL |
 | `DATABASE_URL` | Prod | — | MySQL/PostgreSQL connection string |
 | `DATA_DIR` | No | `data` | SQLite file location (dev) |
 

@@ -45,7 +45,7 @@ import json
 import logging
 import os
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -61,9 +61,10 @@ from starlette.concurrency import run_in_threadpool
 from flyfun_common.auth.config import (
     get_allowed_callback_schemes,
     get_jwt_secret,
+    get_jwt_secrets,
     public_url_for,
 )
-from flyfun_common.auth.jwt_utils import JWT_ALGORITHM
+from flyfun_common.auth.jwt_utils import JWT_ALGORITHM, decode_token
 from flyfun_common.auth.router import _is_safe_relative_path
 from flyfun_common.credentials import load_encrypted_creds, save_encrypted_creds
 from flyfun_common.encryption import decrypt, encrypt
@@ -115,11 +116,11 @@ def create_link_ticket(user_id: str, scheme: str, secret: str) -> str:
     return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
 
 
-def decode_link_ticket(ticket: str, secret: str, *, verify_exp: bool = True) -> dict:
+def decode_link_ticket(
+    ticket: str, secret: str | Sequence[str], *, verify_exp: bool = True
+) -> dict:
     """Validate a link ticket (signature, expiry, purpose); raise if invalid."""
-    claims = jwt.decode(
-        ticket, secret, algorithms=[JWT_ALGORITHM], options={"verify_exp": verify_exp}
-    )
+    claims = decode_token(ticket, secret, options={"verify_exp": verify_exp})
     if (
         claims.get("purpose") != _LINK_TICKET_PURPOSE
         or not claims.get("uid")
@@ -142,9 +143,9 @@ def create_link_code(user_id: str, token_data: dict, secret: str) -> str:
     return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
 
 
-def decode_link_code(code: str, secret: str) -> tuple[str, dict]:
+def decode_link_code(code: str, secret: str | Sequence[str]) -> tuple[str, dict]:
     """Validate a link code; return ``(user_id, token_data)`` or raise."""
-    claims = jwt.decode(code, secret, algorithms=[JWT_ALGORITHM])
+    claims = decode_token(code, secret)
     if claims.get("purpose") != _LINK_CODE_PURPOSE or not claims.get("uid") or not claims.get("tok"):
         raise jwt.InvalidTokenError("not an autorouter link code")
     return claims["uid"], json.loads(decrypt(claims["tok"]))
@@ -269,14 +270,14 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
 
         if ticket:
             try:
-                claims = decode_link_ticket(ticket, get_jwt_secret())
+                claims = decode_link_ticket(ticket, get_jwt_secrets())
             except jwt.ExpiredSignatureError:
                 # Genuine but stale (the pilot sat on the sheet): send them
                 # back to the app, which offers a retry, rather than leaving a
                 # JSON error in the in-app browser. The signature is still
                 # checked, so the scheme is one we issued.
                 try:
-                    stale = decode_link_ticket(ticket, get_jwt_secret(), verify_exp=False)
+                    stale = decode_link_ticket(ticket, get_jwt_secrets(), verify_exp=False)
                 except jwt.InvalidTokenError:
                     raise HTTPException(status_code=401, detail="Invalid link ticket")
                 return RedirectResponse(
@@ -417,7 +418,7 @@ def create_autorouter_router(*, success_redirect: str = "/settings.html?autorout
         Redeeming twice just stores the same token again.
         """
         try:
-            code_user_id, token_data = decode_link_code(body.code, get_jwt_secret())
+            code_user_id, token_data = decode_link_code(body.code, get_jwt_secrets())
         except (jwt.InvalidTokenError, InvalidToken, ValueError):
             raise HTTPException(status_code=400, detail="Invalid or expired link code")
         if code_user_id != user_id:

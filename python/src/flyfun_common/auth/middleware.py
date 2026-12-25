@@ -24,6 +24,9 @@ only if that user is the token's `sub`. Decoding the token is not enough: on a
 public route nothing checks revocation, so a revoked token would otherwise be
 reissued with a fresh `iat` and pass the epoch check again.
 
+A token signed with ``JWT_SECRET_ACCEPTED`` is renewed whatever its age, so
+people who are active move to ``JWT_SECRET`` on their next request.
+
 For browsers consuming `X-Renewed-Token` from a different origin, expose
 the header via CORS in the host app:
 
@@ -45,6 +48,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from flyfun_common.auth.config import (
     COOKIE_NAME,
     get_jwt_secret,
+    get_jwt_secrets,
     get_session_cookie_attrs,
 )
 from flyfun_common.auth.jwt_utils import (
@@ -84,7 +88,8 @@ class SlidingSessionMiddleware:
       * Fires on HTTP requests carrying either a still-valid `flyfun_auth`
         cookie or an `Authorization: Bearer <jwt>` header.
       * Refreshes when the token's remaining lifetime is below
-        JWT_REFRESH_THRESHOLD_DAYS (default 15), and only if the request
+        JWT_REFRESH_THRESHOLD_DAYS (default 15) or it isn't signed with
+        JWT_SECRET (see ``get_jwt_secrets``), and only if the request
         authenticated with it (see ``mark_session_authenticated``). Public
         routes never renew.
       * Cookie input → `Set-Cookie: flyfun_auth=…` on the response.
@@ -165,15 +170,17 @@ class SlidingSessionMiddleware:
         return None
 
     def _maybe_refresh_token(self, current_token: str) -> tuple[str, str] | None:
-        """Decode `current_token` and mint a successor if it's near expiry.
+        """Decode `current_token` and mint a successor if it's near expiry
+        or signed with the accepted secret instead of ``JWT_SECRET``.
 
         Returns ``(new_token, sub)``, or None when the token can't be decoded,
-        has no exp/sub, is outside the refresh window, or when re-issuance
+        has no exp/sub, needs no renewal, or when re-issuance
         fails. Whether the successor is actually sent is decided per request
         in ``__call__``.
         """
+        secrets = get_jwt_secrets()
         try:
-            payload = decode_session_token(current_token, get_jwt_secret())
+            payload = decode_session_token(current_token, secrets)
         except pyjwt.PyJWTError:
             return None
 
@@ -184,7 +191,7 @@ class SlidingSessionMiddleware:
 
         remaining = exp - datetime.now(timezone.utc).timestamp()
         threshold = get_jwt_refresh_threshold_days() * 24 * 3600
-        if remaining >= threshold:
+        if remaining >= threshold and _signed_with(current_token, secrets[0]):
             return None
 
         try:
@@ -200,6 +207,14 @@ class SlidingSessionMiddleware:
             )
             return None
         return new_token, sub
+
+
+def _signed_with(token: str, secret: str) -> bool:
+    try:
+        decode_session_token(token, secret)
+    except pyjwt.PyJWTError:
+        return False
+    return True
 
 
 def _extract_cookie(scope: Scope, name: str) -> str | None:

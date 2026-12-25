@@ -6,7 +6,7 @@ or file) should take its own key from ``derive_secret(purpose)`` instead of
 reusing the raw secret: a value signed for one purpose then can't be passed
 off as another, and a leak of one derived key exposes neither the others nor
 ``JWT_SECRET``. Nothing new to configure or rotate: rotating ``JWT_SECRET``
-rotates every derived key with it.
+rotates every derived key with it (``JWT_SECRET_ACCEPTED`` has no part in them).
 
 Purposes are fixed strings; changing one changes the key (and invalidates
 whatever it signed). Use the constants below for the library's own.
