@@ -39,21 +39,27 @@ def get_allowed_callback_schemes() -> frozenset[str]:
 # NOTE: duplicated verbatim in db/engine.py to avoid an auth<->db import cycle;
 # keep the two in sync.
 _DEV_ENVIRONMENTS = frozenset(
-    {"", "development", "dev", "test", "testing", "local", "ci"}
+    {"development", "dev", "test", "testing", "local", "ci"}
 )
 _PROD_ENVIRONMENTS = frozenset({"production", "prod"})
 
 
 def is_dev_mode() -> bool:
-    raw = os.environ.get("ENVIRONMENT", "development")
-    env = (raw or "").strip().lower()
+    raw = os.environ.get("ENVIRONMENT", "")
+    env = raw.strip().lower()
+    if not env:
+        # Dev mode has no login and everyone is an admin: never by omission.
+        raise RuntimeError(
+            "ENVIRONMENT is not set: use 'production', or 'development' for a "
+            "local setup without login."
+        )
     if env in _PROD_ENVIRONMENTS:
         return False
     if env in _DEV_ENVIRONMENTS:
         return True
     raise RuntimeError(
         f"Unrecognized ENVIRONMENT={raw!r}; expected 'production' or one of "
-        f"{sorted(e for e in _DEV_ENVIRONMENTS if e)}. Refusing to start to "
+        f"{sorted(_DEV_ENVIRONMENTS)}. Refusing to start to "
         "avoid silently enabling the dev auth bypass."
     )
 
@@ -187,6 +193,23 @@ def get_jwt_secret() -> str:
     if is_dev_mode():
         return _DEV_JWT_SECRET
     raise ValueError("JWT_SECRET environment variable must be set in production")
+
+
+def get_jwt_secrets() -> tuple[str, ...]:
+    """The secrets whose tokens are valid; the first one, ``JWT_SECRET``, signs.
+
+    ``JWT_SECRET_ACCEPTED`` (optional) is a second one, for replacing the
+    secret without signing anyone out (designs/auth.md, "Replacing
+    JWT_SECRET"). Pass the result to the ``decode_*`` functions; sign with
+    ``get_jwt_secret()``.
+    """
+    signing = get_jwt_secret()
+    accepted = os.environ.get("JWT_SECRET_ACCEPTED", "").strip()
+    if not accepted or accepted == signing:
+        return (signing,)
+    if not is_dev_mode() and accepted == _DEV_JWT_SECRET:
+        raise ValueError("Production must not accept the dev default JWT_SECRET")
+    return (signing, accepted)
 
 
 def _apple_client_secret() -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -72,12 +73,22 @@ def create_token(user_id: str, email: str, name: str, secret: str) -> str:
     return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
 
 
-def decode_token(token: str, secret: str) -> dict:
-    """Decode and validate a JWT."""
-    return jwt.decode(token, secret, algorithms=[JWT_ALGORITHM])
+def decode_token(token: str, secret: str | Sequence[str], **kwargs) -> dict:
+    """Decode and validate a JWT signed with ``secret``, or with one of several.
+
+    Only a wrong signature moves on to the next secret: an expired token is
+    expired whatever signed it. ``kwargs`` go to ``jwt.decode``.
+    """
+    secrets = (secret,) if isinstance(secret, str) else tuple(secret)
+    for candidate in secrets[:-1]:
+        try:
+            return jwt.decode(token, candidate, algorithms=[JWT_ALGORITHM], **kwargs)
+        except jwt.InvalidSignatureError:
+            continue
+    return jwt.decode(token, secrets[-1], algorithms=[JWT_ALGORITHM], **kwargs)
 
 
-def decode_session_token(token: str, secret: str) -> dict:
+def decode_session_token(token: str, secret: str | Sequence[str]) -> dict:
     """Decode a *session* JWT: signature, expiry, and that it is one.
 
     ``JWT_SECRET`` also signs short-lived purpose tokens (exchange codes,
@@ -87,7 +98,7 @@ def decode_session_token(token: str, secret: str) -> dict:
     them explicitly with ``jwt.InvalidTokenError``. Session JWTs carry no
     ``purpose``, so every token issued so far still decodes.
     """
-    claims = jwt.decode(token, secret, algorithms=[JWT_ALGORITHM])
+    claims = decode_token(token, secret)
     if "purpose" in claims:
         raise jwt.InvalidTokenError("not a session token")
     if not isinstance(claims.get("sub"), str) or not claims["sub"]:
@@ -121,13 +132,13 @@ def create_exchange_code(
     return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
 
 
-def decode_exchange_code(code: str, secret: str) -> dict:
+def decode_exchange_code(code: str, secret: str | Sequence[str]) -> dict:
     """Decode/validate an exchange code (signature + expiry + purpose).
 
     Raises ``jwt.InvalidTokenError`` (or a subclass) if the code is forged,
     expired, or is a normal session token rather than an exchange code.
     """
-    claims = jwt.decode(code, secret, algorithms=[JWT_ALGORITHM])
+    claims = decode_token(code, secret)
     if claims.get("purpose") != _EXCHANGE_CODE_PURPOSE:
         raise jwt.InvalidTokenError("not an exchange code")
     return claims

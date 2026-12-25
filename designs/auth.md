@@ -169,6 +169,18 @@ The cookie is on `.flyfun.aero` with `SameSite=Lax`, so sibling subdomains are s
 - Stashed under session key `post_login_redirect`. This is distinct from `oauth_next`, which is reserved for the MCP OAuth authorize flow (`/oauth/*`) — the callback checks `oauth_next` first, then `post_login_redirect`, then falls back to `/`.
 - Ignored for `platform=ios` (iOS callback owns navigation via its custom URL scheme).
 
+### Replacing `JWT_SECRET` (`JWT_SECRET_ACCEPTED`, 0.6.20)
+
+Tokens are signed with `JWT_SECRET` and valid when signed with either secret (`get_jwt_secrets()`). `SlidingSessionMiddleware` renews a login signed with the accepted one on its next authenticated request, whatever its age, so people who use an app notice nothing. The apps share their logins, so the steps are done on **all** apps before the next one starts:
+
+1. `JWT_SECRET_ACCEPTED` = the new secret. Nothing is signed with it yet.
+2. Swap them: `JWT_SECRET` = new, `JWT_SECRET_ACCEPTED` = old. While some apps have swapped and others not, a login may be renewed back and forth; it stays valid everywhere.
+3. After `JWT_EXPIRY_DAYS` (30), remove `JWT_SECRET_ACCEPTED`: every login signed with the old secret has expired by then.
+
+Not for a secret known to be in use by someone else: until step 3 the old one still opens a session, and that session is renewed with the new secret. Then replace it in one step, which signs everyone out.
+
+An app that decodes the cookie itself must use `decode_session_token(token, get_jwt_secrets())`. Keys from `derive_secret` follow `JWT_SECRET` only.
+
 ### Rolling sessions (`SlidingSessionMiddleware`)
 
 Sessions slide forward on active use. Mount the middleware on any app that issues `flyfun_auth` cookies:
@@ -247,8 +259,9 @@ def my_data(user_id: str = Depends(current_user_id), db=Depends(get_db)):
 
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
-| `ENVIRONMENT` | No | `development` | `production` enables real auth |
+| `ENVIRONMENT` | Yes (0.6.20) | none: the app refuses to start | `production` enables real auth; `development` has no login |
 | `JWT_SECRET` | Prod | dev default | HS256 signing key (same across all apps) |
+| `JWT_SECRET_ACCEPTED` | No | none | A second secret whose tokens are valid, while replacing `JWT_SECRET` |
 | `JWT_EXPIRY_DAYS` | No | `30` | Absolute JWT / cookie lifetime (days) |
 | `JWT_REFRESH_THRESHOLD_DAYS` | No | `15` | Sliding refresh kicks in below this remaining lifetime |
 | `GOOGLE_CLIENT_ID` | Prod | `""` | Google OAuth |

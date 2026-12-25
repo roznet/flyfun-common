@@ -33,7 +33,7 @@ def test_dev_mode_secret():
 def test_is_dev_mode_known_values(monkeypatch):
     from flyfun_common.auth.config import is_dev_mode
 
-    for v in ["development", "dev", "test", "testing", "local", "ci", ""]:
+    for v in ["development", "dev", "test", "testing", "local", "ci"]:
         monkeypatch.setenv("ENVIRONMENT", v)
         assert is_dev_mode() is True, v
     for v in ["production", "prod", "Production", "PRODUCTION", " production "]:
@@ -41,11 +41,19 @@ def test_is_dev_mode_known_values(monkeypatch):
         assert is_dev_mode() is False, v
 
 
-def test_is_dev_mode_unset_defaults_dev(monkeypatch):
-    from flyfun_common.auth.config import is_dev_mode
+def test_is_dev_mode_needs_environment(monkeypatch):
+    """Dev mode has no login: a missing or empty ENVIRONMENT must not enable it."""
+    from flyfun_common.auth.config import is_dev_mode as cfg_is_dev
+    from flyfun_common.db.engine import is_dev_mode as eng_is_dev
 
-    monkeypatch.delenv("ENVIRONMENT", raising=False)
-    assert is_dev_mode() is True
+    for is_dev_mode in (cfg_is_dev, eng_is_dev):
+        monkeypatch.delenv("ENVIRONMENT", raising=False)
+        with pytest.raises(RuntimeError, match="ENVIRONMENT is not set"):
+            is_dev_mode()
+        for v in ["", "  "]:
+            monkeypatch.setenv("ENVIRONMENT", v)
+            with pytest.raises(RuntimeError, match="ENVIRONMENT is not set"):
+                is_dev_mode()
 
 
 def test_is_dev_mode_rejects_unknown_fail_closed(monkeypatch):

@@ -34,7 +34,8 @@ All configuration is via environment variables:
 |----------|----------|-------------|
 | `JWT_SECRET` | Production | Secret key for signing JWT tokens |
 | `DATABASE_URL` | No | SQLAlchemy database URL (defaults to local SQLite) |
-| `ENVIRONMENT` | No | `production` or `development` (default) |
+| `ENVIRONMENT` | Yes | `production`, or `development` for a local setup without login |
+| `JWT_SECRET_ACCEPTED` | No | Second accepted secret while replacing `JWT_SECRET` |
 | `COOKIE_DOMAIN` | No | Cookie domain for cross-subdomain SSO |
 | `GOOGLE_CLIENT_ID` | No | Google OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | No | Google OAuth client secret |
