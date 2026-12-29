@@ -83,11 +83,14 @@ class AppTicketInvalid(Exception):
     """A ticket that must be refused. The reason is for logs, never the caller."""
 
 
+_warned_audiences: set[str] = set()
+
+
 def app_ticket_audiences() -> frozenset[str]:
     """Apps allowed to get tickets (``APP_TICKET_AUDIENCES``, comma separated).
 
     Empty (the default) turns both endpoints off. Names that aren't short
-    lower-case identifiers are ignored, with a warning.
+    lower-case identifiers are ignored, with a warning (once per value).
     """
     raw = os.environ.get(APP_TICKET_AUDIENCES_ENV, "")
     names = set()
@@ -97,7 +100,8 @@ def app_ticket_audiences() -> frozenset[str]:
             continue
         if _APP_NAME_RE.fullmatch(name):
             names.add(name)
-        else:
+        elif raw not in _warned_audiences:
+            _warned_audiences.add(raw)
             logger.warning("Ignoring invalid %s entry", APP_TICKET_AUDIENCES_ENV)
     return frozenset(names)
 
@@ -213,6 +217,7 @@ def reset_app_ticket_state() -> None:
     """Forget used tickets and rate-limit counts (tests)."""
     _used_tickets.clear()
     _redeem_limiter.clear()
+    _warned_audiences.clear()
 
 
 def _redeem_per_minute() -> int:
@@ -256,11 +261,22 @@ class AppTicketRedeemRequest(BaseModel):
     ticket: str = Field(min_length=1, max_length=_MAX_TICKET_LENGTH)
 
 
-def _require_enabled() -> frozenset[str]:
-    audiences = app_ticket_audiences()
-    if not audiences:
-        raise HTTPException(status_code=404, detail="Not Found")
-    return audiences
+_NOT_FOUND = "Not Found"
+
+
+def _require_enabled() -> None:
+    if not app_ticket_audiences():
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+
+def _limit_redeem(request: Request) -> None:
+    """Per-address redeem limit. A route dependency, so it runs before body
+    validation and counts malformed calls too. Skipped in dev mode."""
+    if is_dev_mode():
+        return
+    ip = client_ip(request) or "unknown"
+    if not _redeem_limiter.allow(ip, _redeem_per_minute()):
+        raise HTTPException(status_code=429, detail="Too many requests")
 
 
 def build_app_ticket_router() -> APIRouter:
@@ -277,24 +293,23 @@ def build_app_ticket_router() -> APIRouter:
     ):
         """A 60-second ticket for ``body.app``. Needs a signed-in session."""
         if body.app not in app_ticket_audiences():
-            raise HTTPException(status_code=404, detail="Unknown app")
+            raise HTTPException(status_code=404, detail=_NOT_FOUND)
         response.headers["Cache-Control"] = "no-store"
         return {
             "ticket": create_app_ticket(user_id, body.app),
             "expires_in": APP_TICKET_TTL_SECONDS,
         }
 
-    @router.post("/app-ticket/redeem", dependencies=[Depends(_require_enabled)])
+    @router.post(
+        "/app-ticket/redeem",
+        dependencies=[Depends(_require_enabled), Depends(_limit_redeem)],
+    )
     def redeem(
         body: AppTicketRedeemRequest,
-        request: Request,
         response: Response,
         db: Session = Depends(get_db, scope="function"),
     ):
         """Who a ticket belongs to, for the app's own server. One use."""
-        ip = client_ip(request) or "unknown"
-        if not is_dev_mode() and not _redeem_limiter.allow(ip, _redeem_per_minute()):
-            raise HTTPException(status_code=429, detail="Too many requests")
         try:
             user = redeem_app_ticket(db, body.ticket, body.app)
         except AppTicketInvalid as exc:

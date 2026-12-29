@@ -218,6 +218,7 @@ let ticket = try await authService.appTicket(for: "boarding", session: rollingSe
 - Goes through `RollingBearerSession`, so a 401 clears the FlyFun token and fires `onUnauthorized` like any other call.
 - Throws `FlyFunAPIError.forbidden` for a 403 (suspended account), `.notFound` for a 404 (the server doesn't enable that app), `.serverError` otherwise.
 - Don't store the ticket or log it; ask for a new one each time.
+- Send the ticket to your own server with a **different** `URLSession` than the `RollingBearerSession` used for FlyFun: that one attaches the FlyFun Bearer token to every request, whatever the host.
 
 ## Apple Sign-In
 
