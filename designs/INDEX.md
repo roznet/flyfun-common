@@ -48,6 +48,14 @@ DST-correct for the displayed date and move the day when they cross midnight.
 Key exports: `ZonedWallClock`, `ZonedTimeZoneOption`
 → Full doc: datetime.md
 
+### flight
+`FlyFunFlight`, the package's second Swift product (depends on RZFlight; `FlyFunCommon`
+doesn't): the flight date/time/zone field and "Import from Weather" (service + picker
+sheet), shared by forms and boarding. Takes timezone ids, a base URL and a
+`RollingBearerSession`; texts in its own String Catalog.
+Key exports: `FlightDateTimeField`, `FlightEnd`, `WeatherImportService`, `WeatherImportError`, `WeatherFlightList`, `WeatherFlightPickerView`
+→ Full doc: flight.md
+
 ### ios-auth
 How native iOS apps integrate Google/Apple/magic-link sign-in via the shared
 `FlyFunCommon` Swift package (`FlyFunAuthService`, `KeychainBearerTokenStore`,

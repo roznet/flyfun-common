@@ -8,6 +8,7 @@ This repository hosts both the Python library (FastAPI auth, database models, OA
 
 - [`python/`](./python/) — `flyfun-common` Python package (FastAPI shared code). See [`python/README.md`](./python/README.md).
 - `Sources/FlyFunCommon/` — `FlyFunCommon` Swift package (iOS / macOS shared code). See [`Package.swift`](./Package.swift).
+- `Sources/FlyFunFlight/` — `FlyFunFlight`, a second Swift product: the flight date/time field and Import from Weather, on top of `FlyFunCommon` and RZFlight. See [`designs/flight.md`](./designs/flight.md).
 
 ## Tests
 
