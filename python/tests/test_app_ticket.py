@@ -136,12 +136,18 @@ def test_endpoints_are_404_without_audiences(env, monkeypatch):
     assert _redeem(client, "x").status_code == 404
 
 
-def test_unlisted_app_gets_no_ticket(env):
+def test_unlisted_app_gets_no_ticket(env, monkeypatch):
     client, _ = env
     r = client.post(
         "/auth/app-ticket", json={"app": "weather"}, headers=_bearer(_session_jwt("u-apple"))
     )
     assert r.status_code == 404
+    # Same answer as the feature being off.
+    monkeypatch.setenv("APP_TICKET_AUDIENCES", "")
+    off = client.post(
+        "/auth/app-ticket", json={"app": "weather"}, headers=_bearer(_session_jwt("u-apple"))
+    )
+    assert off.text == r.text
 
 
 def test_invalid_audience_entries_are_ignored(monkeypatch):
@@ -251,6 +257,20 @@ def test_session_shaped_token_on_ticket_key_is_refused(env):
     token = pyjwt.encode(
         {"uid": "u-apple", "aud": "boarding", "jti": "j" * 22, "iat": now,
          "exp": now + timedelta(seconds=60)},
+        derive_secret("app-ticket"), algorithm="HS256",
+    )
+    assert _redeem(client, token).status_code == 401
+
+
+def test_ticket_naming_several_apps_is_refused(env):
+    """Even signed with the ticket key, a list ``aud`` is not a ticket for one app."""
+    from flyfun_common.auth.keys import derive_secret
+
+    client, _ = env
+    now = datetime.now(timezone.utc)
+    token = pyjwt.encode(
+        {"purpose": "app_ticket", "uid": "u-apple", "aud": ["boarding", "other"],
+         "jti": "j" * 22, "iat": now, "exp": now + timedelta(seconds=60)},
         derive_secret("app-ticket"), algorithm="HS256",
     )
     assert _redeem(client, token).status_code == 401
@@ -372,6 +392,11 @@ def test_redeem_is_rate_limited_per_address(env, monkeypatch):
         for _ in range(4)
     ]
     assert codes == [401, 401, 401, 429]
+    # Malformed bodies count too: the limit runs before validation.
+    monkeypatch.setenv("APP_TICKET_REDEEM_PER_MINUTE", "1")
+    there = {"X-Real-IP": "203.0.113.9"}
+    assert client.post("/auth/app-ticket/redeem", json={}, headers=there).status_code == 422
+    assert client.post("/auth/app-ticket/redeem", json={}, headers=there).status_code == 429
     # Another address is not affected.
     other = client.post(
         "/auth/app-ticket/redeem", json={"app": "boarding", "ticket": "x"},

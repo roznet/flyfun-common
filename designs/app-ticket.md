@@ -27,7 +27,7 @@ This is what a fake FlyFun for an app's tests must reproduce.
 - Body `{"app": "boarding"}` (1 to 64 characters).
 - Credential: a signed-in session, the `flyfun_auth` cookie or `Authorization: Bearer <session JWT>` (`require_first_party_session`). An `ff_` token of any scope is **403**; no credential, an expired or revoked session, or a token that isn't a session JWT is **401**; a suspended user is **403**.
 - **200** `{"ticket": "<string>", "expires_in": 60}`, `Cache-Control: no-store`. Treat the ticket as opaque (today a JWT of about 250 characters, at most 2048).
-- **404** when `APP_TICKET_AUDIENCES` is empty (checked before the credential) or doesn't list `app`.
+- **404** `{"detail": "Not Found"}` when `APP_TICKET_AUDIENCES` is empty (checked before the credential) or doesn't list `app`: the two look the same.
 
 ### `POST /auth/app-ticket/redeem`
 
@@ -39,10 +39,14 @@ This is what a fake FlyFun for an app's tests must reproduce.
   `provider` is `google`, `apple` or `email` (`local` for the dev user, `api_token` for agent accounts): the provider of the account row, which is the first one the person signed in with (a later Google sign-in linked by email keeps the Apple row's provider). `provider_sub` is the Apple subject when `provider` is `apple`, else `null`. No email, no name.
 - **401** `{"detail": "Invalid ticket"}` for every refusal: another app's ticket, expired, already redeemed, issued before the user's "log out everywhere", unknown, deleted or suspended user, not a ticket (a session JWT, an exchange code, junk), `app` not listed.
 - **422** for a malformed body (missing field, ticket over 2048 characters).
-- **429** past `APP_TICKET_REDEEM_PER_MINUTE` (default 60) redeem calls from one address in a sliding minute. All of an app's users come from its server's address, so that is the app's whole sign-in rate.
+- **429** past `APP_TICKET_REDEEM_PER_MINUTE` (default 60) redeem calls from one address in a sliding minute, malformed ones included (the limit runs before body validation). All of an app's users come from its server's address, so that is the app's whole sign-in rate.
 - **404** when `APP_TICKET_AUDIENCES` is empty.
 
-The app's server should treat any non-200 as "not signed in", and never log the ticket.
+### What the app must do
+
+- **Server:** call redeem at a fixed https URL with TLS checked and no redirects; treat any non-200 as "not signed in"; never log the ticket. Accept a ticket only in the body of its own app's sign-in call, never from a URL, deep link or web page: a ticket isn't tied to the device that asked for it, so an injected one would sign the victim in as the attacker.
+- **Server:** FlyFun revocation stops at redeem. Logout-all, suspension or deletion in FlyFun don't reach the app's own session, so keep that session short or ask for a new ticket now and then.
+- **iOS app:** `RollingBearerSession` adds the FlyFun Bearer token to *every* request it sends, whatever the host. Calls to the app's own server must go through a different `URLSession` (or session object), or every one of them hands the user's FlyFun session to that server, which is exactly what tickets exist to avoid.
 
 ## Ticket
 

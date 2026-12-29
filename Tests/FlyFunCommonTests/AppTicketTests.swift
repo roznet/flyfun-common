@@ -66,8 +66,10 @@ extension RollingBearerSessionTests {
         StubURLProtocol.setHandler { req in Self.reply(401, req, body: #"{"detail": "Session revoked"}"#) }
         defer { StubURLProtocol.setHandler(nil) }
 
-        await #expect(throws: FlyFunAPIError.self) {
+        do {
             _ = try await Self.ticketService().appTicket(for: "boarding", session: rolling)
+            Issue.record("expected unauthorized")
+        } catch FlyFunAPIError.unauthorized {
         }
         #expect(store.token == nil)
     }
