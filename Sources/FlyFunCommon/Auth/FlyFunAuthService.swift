@@ -278,6 +278,52 @@ public final class FlyFunAuthService: NSObject, ASWebAuthenticationPresentationC
         return token
     }
 
+    // MARK: - App tickets
+
+    /// Asks FlyFun for a 60-second, single-use ticket that proves who the
+    /// signed-in user is to `app`'s own server (for example `"boarding"`).
+    ///
+    /// For an app whose server must not hold `JWT_SECRET`: send
+    /// `ticket.ticket` to that server at once; it redeems it at
+    /// `/auth/app-ticket/redeem` and starts its own session. Don't store or log
+    /// the ticket. See `designs/app-ticket.md`.
+    ///
+    /// Goes through `session`, so the FlyFun Bearer token is attached and a 401
+    /// clears it (`FlyFunAPIError.unauthorized`). A 403 (suspended account) is
+    /// `.forbidden`, a 404 (the server doesn't enable `app`) `.notFound`.
+    public func appTicket(for app: String, session: RollingBearerSession) async throws -> AppTicket {
+        let url = config.baseURL.appendingPathComponent("auth/app-ticket")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["app": app])
+
+        let (data, http) = try await session.data(for: request)
+        switch http.statusCode {
+        case 200:
+            do {
+                return try JSONDecoder().decode(AppTicket.self, from: data)
+            } catch {
+                throw FlyFunAPIError.decodingError(error)
+            }
+        case 403:
+            throw FlyFunAPIError.forbidden(Self.detail(from: data))
+        case 404:
+            throw FlyFunAPIError.notFound
+        default:
+            logger.error("App ticket request failed (\(http.statusCode))")
+            throw FlyFunAPIError.serverError(http.statusCode, Self.detail(from: data))
+        }
+    }
+
+    /// The `detail` string of a FastAPI error body, if there is one.
+    nonisolated static func detail(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return json["detail"] as? String
+    }
+
     // MARK: - Account deletion
 
     /// Permanently deletes the authenticated user on the server. Caller is
@@ -321,6 +367,24 @@ public final class FlyFunAuthService: NSObject, ASWebAuthenticationPresentationC
             return ASPresentationAnchor()
             #endif
         }
+    }
+}
+
+
+/// A ticket from `FlyFunAuthService.appTicket(for:session:)`: opaque, valid
+/// `expiresIn` seconds (60), redeemable once by the app's own server.
+public struct AppTicket: Sendable, Decodable, Equatable {
+    public let ticket: String
+    public let expiresIn: Int
+
+    public init(ticket: String, expiresIn: Int) {
+        self.ticket = ticket
+        self.expiresIn = expiresIn
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ticket
+        case expiresIn = "expires_in"
     }
 }
 

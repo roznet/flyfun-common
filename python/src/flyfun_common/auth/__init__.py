@@ -1,5 +1,9 @@
 """Auth utilities: JWT, OAuth, config."""
 
+from flyfun_common.auth.app_ticket import (
+    APP_TICKET_TTL_SECONDS,
+    app_ticket_audiences,
+)
 from flyfun_common.auth.config import (
     COOKIE_NAME,
     COOKIE_DOMAIN,
@@ -42,6 +46,8 @@ from flyfun_common.auth.signup_guard import (
 )
 
 __all__ = [
+    "APP_TICKET_TTL_SECONDS",
+    "app_ticket_audiences",
     "COOKIE_NAME",
     "COOKIE_DOMAIN",
     "SUPPORTED_PROVIDERS",

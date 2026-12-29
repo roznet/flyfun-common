@@ -57,7 +57,7 @@ Key types:
 
 | Type | Purpose |
 |------|---------|
-| `FlyFunAuthService` | The auth client. Configured with `Config(baseURL:callbackScheme:)`. Methods: `signIn(provider:)`, `exchangeAppleCredential(_:nonce:)`, `requestMagicLinkCode(email:)` / `consumeMagicLinkCode(email:code:)`, `deleteAccount(jwt:)`. |
+| `FlyFunAuthService` | The auth client. Configured with `Config(baseURL:callbackScheme:)`. Methods: `signIn(provider:)`, `exchangeAppleCredential(_:nonce:)`, `requestMagicLinkCode(email:)` / `consumeMagicLinkCode(email:code:)`, `deleteAccount(jwt:)`, `appTicket(for:session:)`. |
 | `KeychainBearerTokenStore` | `BearerTokenStore` backed by the Keychain, partitioned by `service:` (use the bundle id). Bound to this device (`ThisDeviceOnly`) — a session JWT never migrates via backup or iCloud Keychain. |
 | `RollingBearerSession` | `URLSession` wrapper that injects `Authorization: Bearer`, persists `X-Renewed-Token`, and on 401 clears the store and fires `onUnauthorized`. Use it for every authenticated request. |
 | `AppleSignInNonce` | `generate()` → `raw` (sent to the server) and `hashed` (SHA-256 hex, for `ASAuthorizationAppleIDRequest.nonce`). |
@@ -76,6 +76,7 @@ Key types:
 | `/auth/logout` | POST | Invalidate this session. |
 | `/auth/logout-all` | POST | Invalidate all of the user's sessions. |
 | `/auth/account` | DELETE | Permanently delete the authenticated user (204). |
+| `/auth/app-ticket` | POST | `{app}` → `{ticket, expires_in}`: a 60-second ticket for another app's server (404 unless the server enables that app). |
 | `/auth/magic-link/request` · `/auth/magic-link/consume-code` | POST | Email OTP sign-in (only when the server wires a `send_magic_link_email` callback). |
 
 ## Per-app URL scheme (NOT a shared scheme)
@@ -203,6 +204,20 @@ struct MyApp: App {
     }
 }
 ```
+
+## Tickets for another app's server
+
+An app whose own server must not hold `JWT_SECRET` (flyfunboarding) signs the user in to FlyFun as above, then proves who they are to its server with a ticket ([app-ticket.md](app-ticket.md)):
+
+```swift
+let ticket = try await authService.appTicket(for: "boarding", session: rollingSession)
+// Send ticket.ticket to your own server at once: it lives ticket.expiresIn (60) seconds
+// and works once. Your server redeems it at FlyFun and starts its own session.
+```
+
+- Goes through `RollingBearerSession`, so a 401 clears the FlyFun token and fires `onUnauthorized` like any other call.
+- Throws `FlyFunAPIError.forbidden` for a 403 (suspended account), `.notFound` for a 404 (the server doesn't enable that app), `.serverError` otherwise.
+- Don't store the ticket or log it; ask for a new one each time.
 
 ## Apple Sign-In
 
