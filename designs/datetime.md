@@ -87,8 +87,13 @@ never silently overridden by a route change.
 
 ## Consumers
 
-- **flyfun-forms** — `FlightDateTimeField`, used for departure and arrival in
-  `FlightEditView` and `NewFlightFlow`.
+- **FlyFunFlight** (this package, 0.6.22) — `FlightDateTimeField`, the shared
+  field built on this type ([flight.md](./flight.md)). Apps use that rather
+  than their own copy.
+- **flyfun-forms** — its own `FlightDateTimeField`, used for departure and
+  arrival in `FlightEditView` and `NewFlightFlow`; moves onto FlyFunFlight in a
+  separate forms PR.
+- **flyfunboarding** — through FlyFunFlight (roznet/flyfunboarding#24).
 - **flyfun-weather** — not yet. Its `DepartureTimeModel` predates this type and
   implements the same semantics independently; migrating it is a
   behaviour-neutral follow-up.
