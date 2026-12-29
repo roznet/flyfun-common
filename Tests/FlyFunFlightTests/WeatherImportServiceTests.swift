@@ -19,8 +19,9 @@ struct WeatherImportServiceTests {
         return (response, body)
     }
 
-    /// RZFlight's shared FlightExchange fixtures (Tests/fixtures/flight_exchange
-    /// in roznet/rzflight at v0.27.0), copied under Fixtures/.
+    /// RZFlight's shared FlightExchange fixtures, byte-identical copies of
+    /// Tests/fixtures/flight_exchange/{full,minimal}.json in roznet/rzflight at
+    /// v0.27.0, renamed export-full.json / export-minimal.json under Fixtures/.
     private static func fixture(_ name: String) throws -> Data {
         let url = try #require(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
         return try Data(contentsOf: url)

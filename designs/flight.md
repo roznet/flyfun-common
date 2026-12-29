@@ -59,13 +59,16 @@ whose flights are listed, private ones included. No `AppState`, no
   ended, so a flight under way stays on top); without it, the departure time.
   Dates are ISO 8601 with a zone, `Z` or `+00:00`, with or without fractional
   seconds (Python writes six digits; cut to milliseconds before parsing).
+  The export's own dates are decoded by RZFlight's `FlightExchange.decode`,
+  which doesn't take fractional seconds: fine while weather's times are whole
+  minutes (Python's `isoformat()` writes a fraction only when there is one).
 - `exportFlight(id:)` → `GET /api/flights/{id}/export`, a `FlightExchange`.
 
 Errors (`WeatherImportError`, worded for the pilot):
 
 | Case | When | Note |
 |---|---|---|
-| `notSignedIn` | 401 | The session's own rule still runs first: the token is cleared and `onUnauthorized` fires. In forms the old 401 message was unreachable for that reason (the session threw `FlyFunAPIError.unauthorized` before it): it now shows. |
+| `notSignedIn` | 401 | The session's own rule still runs first: the token is cleared and `onUnauthorized` fires, so **a 401 from weather signs the pilot out of the app** whose session was passed in. Right for forms (same account, same token). An app whose session is not a weather token must not pass that session. In forms the old 401 message was unreachable for that reason (the session threw `FlyFunAPIError.unauthorized` before it): it now shows. |
 | `offline` | no network, host not found, timed out | A cancelled request or a bad certificate is not "offline": it stays the session's `FlyFunAPIError.networkError`. |
 | `noRoute` | 422 on export | Weather answers 422 for a flight with fewer than two waypoints or an unresolvable route. |
 | `serverError(code, body)` | any other status | The body is shown as weather sent it. |
@@ -80,16 +83,20 @@ Times are shown in UTC, `d MMM yyyy HH:mm'Z'`, month in the device language.
 `Sources/FlyFunFlight/Resources/Localizable.xcstrings`, en/fr/de/es, looked up
 with `bundle: .module` through `localized(_:)`. SwiftUI's literal initialisers
 (`Text("Retry")`) look in the app's bundle, so the views pass plain strings.
-Translations come from forms' catalog where forms had them; the rest were
-written for the move. All are marked `needs_review`, like forms'.
+Only the field's titles, Hour, Minute, Cancel, Import Failed and OK had
+translations in forms' catalog: those are copied. The picker's other texts
+(title, loading, empty, Retry, Upcoming, the error messages) were English-only
+in forms and were translated for the move, so forms' picker will read in
+French, German or Spanish once forms moves onto the package. Translations are
+marked `needs_review`, like forms'.
 
 ## Tests
 
 `Tests/FlyFunFlightTests`: list decoding and date shapes, ordering (sections,
 fallback, ties), export decoding against RZFlight's shared `FlightExchange`
 fixtures (copied from `Tests/fixtures/flight_exchange` at RZFlight v0.27.0),
-401 / 422 / offline / other status, zone list rules, and the compiled
-translations. The views themselves have no tests: forms' UI journeys cover them
+401 / 422 / offline / other status, zone list rules, and that the catalog is
+compiled into fr/de/es tables. The views themselves have no tests: forms' UI journeys cover them
 once forms moves onto the package. `StubURLProtocol` is a copy of
 `FlyFunCommonTests`' (test targets can't share sources).
 

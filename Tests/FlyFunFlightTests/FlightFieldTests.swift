@@ -37,7 +37,7 @@ struct LocalizationTests {
         ("es", "Hora de salida"),
     ])
     func translated(_ language: String, _ expected: String) throws {
-        let path = try #require(Bundle.module.path(forResource: language, ofType: "lproj"))
+        let path = try #require(FlyFunFlightResources.bundle.path(forResource: language, ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
         #expect(bundle.localizedString(forKey: "Departure Time", value: nil, table: nil) == expected)
     }
