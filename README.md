@@ -12,8 +12,9 @@ This repository hosts both the Python library (FastAPI auth, database models, OA
 ## Tests
 
 `.github/workflows/tests.yml` runs on every push, to any branch: the Python suite
-(`cd python && python -m pytest -q`) and the Swift package (`swift test` on macOS, plus a
-build for the iOS simulator).
+(`cd python && python -m pytest -q`) and the Swift package (`xcodebuild test` on macOS, plus
+a build for the iOS simulator). Locally, `swift test` runs the same tests, but SwiftPM's own
+build doesn't compile String Catalogs, so a test that reads translations fails there.
 
 ## License
 

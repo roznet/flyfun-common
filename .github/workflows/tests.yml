@@ -57,20 +57,42 @@ jobs:
         with:
           persist-credentials: false
 
+      # xcodebuild rather than `swift test`: apps build the package with
+      # Xcode's build system, which compiles String Catalogs into per-language
+      # tables; `swift build` doesn't.
+      - name: Pick the package scheme
+        run: |
+          scheme=$(xcodebuild -list -json | python3 -c '
+          import json, sys
+          schemes = json.load(sys.stdin)["workspace"]["schemes"]
+          print("FlyFunCommon-Package" if "FlyFunCommon-Package" in schemes else "FlyFunCommon")')
+          echo "Scheme: $scheme"
+          echo "SCHEME=$scheme" >> "$GITHUB_ENV"
+
       # The package's tests, on the macOS host (the package supports macOS 26).
-      - name: swift test (macOS)
-        run: swift test
+      - name: Tests (macOS)
+        run: |
+          set -o pipefail
+          xcodebuild test -scheme "$SCHEME" -destination 'platform=macOS' \
+            -resultBundlePath tests.xcresult -skipMacroValidation -quiet
+
+      # "TEST SUCCEEDED" with zero tests run is not a pass.
+      - name: Guard against a vacuous pass
+        run: |
+          total=$(xcrun xcresulttool get test-results summary --path tests.xcresult \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["totalTestCount"])')
+          echo "Ran $total Swift tests" >> "$GITHUB_STEP_SUMMARY"
+          echo "Ran $total Swift tests"
+          if [ "$total" -eq 0 ]; then
+            echo "::error::xcodebuild reported success but ran 0 tests."
+            exit 1
+          fi
 
       # The apps that use the package are iOS apps: build it for iOS too, so
       # an iOS-only or macOS-only API fails here rather than in an app.
       - name: Build for iOS
         run: |
           set -o pipefail
-          scheme=$(xcodebuild -list -json | python3 -c '
-          import json, sys
-          schemes = json.load(sys.stdin)["workspace"]["schemes"]
-          print("FlyFunCommon-Package" if "FlyFunCommon-Package" in schemes else "FlyFunCommon")')
-          echo "Scheme: $scheme"
-          xcodebuild build -scheme "$scheme" \
+          xcodebuild build -scheme "$SCHEME" \
             -destination 'generic/platform=iOS Simulator' \
             -skipMacroValidation -quiet
