@@ -870,6 +870,12 @@ def create_auth_router(
         response.delete_cookie(COOKIE_NAME, path="/", domain=get_cookie_domain())
         return response
 
+    # App tickets (designs/auth.md, "App tickets"): always mounted, but both
+    # endpoints answer 404 until APP_TICKET_AUDIENCES names an app.
+    from flyfun_common.auth.app_ticket import build_app_ticket_router
+
+    router.include_router(build_app_ticket_router())
+
     # Mount magic-link sub-router only when an email callback is wired.
     # The /request endpoint itself returns 503 if the callback is None, but
     # gating the include keeps /auth/providers honest and avoids surprise

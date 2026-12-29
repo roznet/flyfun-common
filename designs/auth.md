@@ -22,6 +22,7 @@ auth/
 ├── rate_limit.py  # DB-backed sliding-window limits for magic-link
 ├── client_ip.py   # trusted client IP (X-Real-IP, else rightmost XFF)
 ├── signup_guard.py # new-account limits per IP / email domain + admin digest grouping
+├── app_ticket.py  # /auth/app-ticket + /redeem: sign-in for apps without JWT_SECRET
 └── domain_lists/   # standard_email_domains.txt, disposable_email_domains.txt
 ```
 
@@ -181,6 +182,10 @@ Not for a secret known to be in use by someone else: until step 3 the old one st
 
 An app that decodes the cookie itself must use `decode_session_token(token, get_jwt_secrets())`. Keys from `derive_secret` follow `JWT_SECRET` only.
 
+### Apps without `JWT_SECRET` (app tickets, 0.6.21)
+
+Share `JWT_SECRET` (mount `create_auth_router`, read the cookie) only for an app that must read the shared session itself and is trusted like weather: forms and weather. Its compromise is everyone's compromise. Any other app, above all one on its own server (flyfunboarding), uses **app tickets** and holds neither `JWT_SECRET`, nor the shared database password, nor a FlyFun login: its iOS app asks `POST /auth/app-ticket {"app"}` with its FlyFun session for a 60-second, single-use ticket bound to that app; its server redeems it at `POST /auth/app-ticket/redeem` and gets `user_id`, `provider` and (Apple only) `provider_sub`, then runs its own session. Off until `APP_TICKET_AUDIENCES` lists the app, and set it on **one** process only (weather): single use is kept in memory. Contract, choices and limits: [app-ticket.md](./app-ticket.md).
+
 ### Rolling sessions (`SlidingSessionMiddleware`)
 
 Sessions slide forward on active use. Mount the middleware on any app that issues `flyfun_auth` cookies:
@@ -271,6 +276,8 @@ def my_data(user_id: str = Depends(current_user_id), db=Depends(get_db)):
 | `ALLOWED_ORIGINS` | No | unset | Extra origins (comma-separated) allowed by `OriginCheckMiddleware` |
 | `NATIVE_SIGNIN_REQUIRE_PKCE` | No | off | Refuse native sign-in without PKCE |
 | `APPLE_SIGNIN_REQUIRE_NONCE` | No | off | Refuse `/auth/apple/token` without a nonce |
+| `APP_TICKET_AUDIENCES` | No | empty (endpoints 404) | Apps that may get app tickets, comma separated (`boarding`). One server only |
+| `APP_TICKET_REDEEM_PER_MINUTE` | No | `60` | Redeem calls per address per sliding minute |
 
 ## References
 
@@ -280,6 +287,7 @@ def my_data(user_id: str = Depends(current_user_id), db=Depends(get_db)):
 - Middleware: `src/flyfun_common/auth/middleware.py`
 - Router: `src/flyfun_common/auth/router.py`
 - Magic-link: `src/flyfun_common/auth/magic_link.py`
+- App tickets: `src/flyfun_common/auth/app_ticket.py` ([app-ticket.md](./app-ticket.md))
 - Rate limits: `src/flyfun_common/auth/rate_limit.py`
 - Auth deps: `src/flyfun_common/db/deps.py`
 - Origin check: `src/flyfun_common/auth/origin.py`

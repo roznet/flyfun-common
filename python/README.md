@@ -36,6 +36,7 @@ All configuration is via environment variables:
 | `DATABASE_URL` | No | SQLAlchemy database URL (defaults to local SQLite) |
 | `ENVIRONMENT` | Yes | `production`, or `development` for a local setup without login |
 | `JWT_SECRET_ACCEPTED` | No | Second accepted secret while replacing `JWT_SECRET` |
+| `APP_TICKET_AUDIENCES` | No | Apps that may get 60-second sign-in tickets (`/auth/app-ticket`), comma separated; empty = off. One server only |
 | `COOKIE_DOMAIN` | No | Cookie domain for cross-subdomain SSO |
 | `GOOGLE_CLIENT_ID` | No | Google OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | No | Google OAuth client secret |
