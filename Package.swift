@@ -52,7 +52,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FlyFunFlightTests",
-            dependencies: ["FlyFunFlight"],
+            dependencies: ["FlyFunFlight", "FlyFunCommon"],
             resources: [
                 .copy("Fixtures"),
             ]
