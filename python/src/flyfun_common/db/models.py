@@ -164,6 +164,32 @@ class SignupEventRow(Base):
     user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
+class AppUserHandleRow(Base):
+    """A FlyFun user as known to an app that signs in with app tickets.
+
+    ``auth.app_ticket`` gives that app's server the handle when it redeems a
+    ticket; the server later asks for the user's state with it. A row whose
+    user no longer exists means the account was deleted: rows are kept for
+    that, and there is no FK. So whatever merges two accounts must move
+    ``user_id`` to the surviving one in the transaction that deletes the other
+    (weather's ``merge_users.py`` moves every ``user_id`` column). One user may
+    then have several handles for an app, all valid. Created by the weather
+    app's Alembic (shared DB), like ``cost_ledger``.
+    """
+
+    __tablename__ = "app_user_handles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # Random. In clear, so that each sign-in returns the same one: it only
+    # answers "what state is this user in", and signs nobody in.
+    handle: Mapped[str] = mapped_column(String(64), unique=True)
+    app: Mapped[str] = mapped_column(String(32))
+    user_id: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class CostLedgerRow(Base):
     __tablename__ = "cost_ledger"
 

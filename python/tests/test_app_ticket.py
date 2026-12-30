@@ -88,7 +88,9 @@ def test_apple_user_redeems_with_provider_sub(env):
     client, _ = env
     r = _redeem(client, _ticket(client))
     assert r.status_code == 200
-    assert r.json() == {"user_id": "u-apple", "provider": "apple", "provider_sub": APPLE_SUB}
+    body = r.json()
+    assert len(body.pop("handle")) == 64
+    assert body == {"user_id": "u-apple", "provider": "apple", "provider_sub": APPLE_SUB}
     assert r.headers["cache-control"] == "no-store"
 
 
@@ -96,7 +98,9 @@ def test_google_user_gets_no_provider_sub_email_or_name(env):
     client, _ = env
     r = _redeem(client, _ticket(client, user="u-google"))
     assert r.status_code == 200
-    assert r.json() == {"user_id": "u-google", "provider": "google", "provider_sub": None}
+    body = r.json()
+    assert len(body.pop("handle")) == 64
+    assert body == {"user_id": "u-google", "provider": "google", "provider_sub": None}
 
 
 def test_cookie_session_can_get_a_ticket(env):
@@ -430,6 +434,140 @@ def test_used_tickets_are_forgotten_after_expiry():
     assert not used.consume("j2", time.time() + 60)
 
 
+# --- what became of an app's users -------------------------------------------
+
+
+def _handle(client, user="u-apple", app="boarding") -> str:
+    return _redeem(client, _ticket(client, user, app), app).json()["handle"]
+
+
+def _users(client, *handles, app="boarding", **kwargs):
+    return client.post(
+        "/auth/app-ticket/users", json={"app": app, "handles": list(handles)}, **kwargs
+    )
+
+
+def _state(client, handle, **kwargs) -> dict:
+    r = _users(client, handle, **kwargs)
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
+    return r.json()["users"][handle]
+
+
+def test_handle_is_the_same_at_each_sign_in_and_differs_per_app(env):
+    client, _ = env
+    mine = _handle(client)
+    assert _handle(client) == mine
+    assert len({mine, _handle(client, "u-google"), _handle(client, app="other")}) == 3
+
+
+def test_state_of_active_users(env):
+    client, _ = env
+    a, g = _handle(client), _handle(client, "u-google")
+    assert _users(client, a, g).json() == {"users": {
+        a: {"state": "active", "user_id": "u-apple", "valid_after": None},
+        g: {"state": "active", "user_id": "u-google", "valid_after": None},
+    }}
+
+
+def test_state_after_logout_all(env):
+    client, _ = env
+    handle = _handle(client)
+    before = int(datetime.now(timezone.utc).timestamp())
+    client.post(
+        "/auth/logout-all", headers=_bearer(_session_jwt("u-apple")), follow_redirects=False
+    )
+    state = _state(client, handle)
+    assert state["state"] == "active"
+    assert before < state["valid_after"] <= before + 3
+
+
+def test_state_of_suspended_user(env):
+    from flyfun_common.db import UserRow
+
+    client, SessionLocal = env
+    handle = _handle(client)
+    with SessionLocal() as db:
+        db.get(UserRow, "u-apple").approved = False
+        db.commit()
+    assert _state(client, handle)["state"] == "suspended"
+
+
+def test_state_of_deleted_user(env):
+    client, _ = env
+    handle = _handle(client, "u-google")
+    r = client.delete("/auth/account", headers=_bearer(_session_jwt("u-google")))
+    assert r.status_code == 204
+    assert _state(client, handle) == {"state": "deleted"}
+
+
+def test_merged_user_is_not_deleted(env):
+    """A merge moves ``user_id`` and deletes the other account in one transaction."""
+    from flyfun_common.db import AppUserHandleRow, UserRow
+
+    client, SessionLocal = env
+    absorbed, kept = _handle(client, "u-google"), _handle(client)
+    with SessionLocal() as db:
+        db.query(AppUserHandleRow).filter_by(user_id="u-google").update({"user_id": "u-apple"})
+        db.query(UserRow).filter_by(id="u-google").delete()
+        db.commit()
+    for handle in (absorbed, kept):
+        assert _state(client, handle)["user_id"] == "u-apple"
+
+
+def test_unknown_handles_are_never_deleted(env):
+    client, _ = env
+    assert _state(client, "0" * 64) == {"state": "unknown"}
+    # Nor does a handle say anything to another app.
+    assert _state(client, _handle(client), app="other") == {"state": "unknown"}
+
+
+def test_no_state_without_any_user(env):
+    from flyfun_common.db import UserRow
+
+    client, SessionLocal = env
+    handle = _handle(client)
+    with SessionLocal() as db:
+        db.query(UserRow).delete()
+        db.commit()
+    assert _users(client, handle).status_code == 503
+
+
+def test_users_request_is_bounded_and_limited(env, monkeypatch):
+    client, _ = env
+    assert _users(client).status_code == 422
+    assert _users(client, "u-apple").status_code == 422  # a user id is no handle
+    assert _users(client, *["0" * 64] * 501).status_code == 422
+    assert _users(client, *[f"{i:064x}" for i in range(500)]).status_code == 200
+    assert _users(client, "0" * 64, app="weather").status_code == 404
+    monkeypatch.setenv("APP_TICKET_REDEEM_PER_MINUTE", "1")
+    here = {"X-Real-IP": "203.0.113.20"}
+    assert _users(client, "0" * 64, headers=here).status_code == 200
+    assert _users(client, "0" * 64, headers=here).status_code == 429
+    # Sign-ins are counted apart.
+    r = client.post(
+        "/auth/app-ticket/redeem", json={"app": "boarding", "ticket": "x"}, headers=here
+    )
+    assert r.status_code == 401
+    monkeypatch.setenv("APP_TICKET_AUDIENCES", "")
+    assert _users(client, "0" * 64).status_code == 404
+
+
+def test_code_from_before_logout_all_is_refused(env):
+    from flyfun_common.auth.jwt_utils import create_exchange_code
+    from flyfun_common.db import UserRow
+    from flyfun_common.db.deps import bump_session_epoch
+
+    client, SessionLocal = env
+    body = {"code": create_exchange_code("u-apple", "state-1", SECRET), "state": "state-1"}
+    assert client.post("/auth/exchange", json=body).status_code == 200
+    with SessionLocal() as db:
+        bump_session_epoch(db.get(UserRow, "u-apple"))
+        db.commit()
+    r = client.post("/auth/exchange", json=body)
+    assert (r.status_code, r.json()["detail"]) == (400, "Invalid or expired code")
+
+
 # --- logs --------------------------------------------------------------------
 
 
@@ -437,7 +575,10 @@ def test_tickets_and_provider_sub_never_logged(env, caplog):
     client, _ = env
     caplog.set_level(logging.DEBUG)
     ticket = _ticket(client)
-    assert _redeem(client, ticket).status_code == 200
+    r = _redeem(client, ticket)
+    assert r.status_code == 200
+    handle = r.json()["handle"]
+    assert _users(client, handle).status_code == 200
     assert _redeem(client, ticket).status_code == 401
     assert _redeem(client, ticket + "x").status_code == 401
     other = _ticket(client, app="other")
@@ -447,5 +588,6 @@ def test_tickets_and_provider_sub_never_logged(env, caplog):
     )
     assert ticket not in text
     assert other not in text
+    assert handle not in text
     assert APPLE_SUB not in text
     assert "App ticket redeemed for user u-apple" in text

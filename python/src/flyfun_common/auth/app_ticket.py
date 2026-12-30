@@ -11,7 +11,9 @@ recognises a FlyFun user this way instead:
 2. It hands the ticket to its own server, which calls
    ``POST /auth/app-ticket/redeem`` ``{"app": "boarding", "ticket": ...}``
    over https and learns ``user_id`` (plus ``provider``, and ``provider_sub``
-   for Apple accounts). No email, no name.
+   for Apple accounts). No email, no name. It also gets a ``handle`` for
+   that user, to ask ``POST /auth/app-ticket/users`` later whether the
+   account is still active, signed out everywhere, suspended or deleted.
 3. That server then runs its own session. It never holds ``JWT_SECRET``, the
    shared database password, or anything that signs in elsewhere.
 
@@ -40,10 +42,12 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from typing import Annotated
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from flyfun_common.auth.client_ip import client_ip
@@ -51,11 +55,12 @@ from flyfun_common.auth.config import is_dev_mode
 from flyfun_common.auth.jwt_utils import JWT_ALGORITHM
 from flyfun_common.auth.keys import derive_secret
 from flyfun_common.db.deps import (
+    _epoch_second,
     get_db,
     issued_before_epoch,
     require_first_party_session,
 )
-from flyfun_common.db.models import UserRow
+from flyfun_common.db.models import AppUserHandleRow, UserRow
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +80,9 @@ DEFAULT_REDEEM_PER_MINUTE = 60
 _APP_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 # A real ticket is ~250 characters; anything far longer is junk.
 _MAX_TICKET_LENGTH = 2048
+
+# Handles in one call of /app-ticket/users: an app asks for all its users.
+MAX_HANDLES = 500
 
 REFUSED_DETAIL = "Invalid ticket"
 
@@ -252,6 +260,59 @@ def redeem_app_ticket(db: Session, ticket: str, app: str) -> UserRow:
     return user
 
 
+def user_handle(db: Session, user_id: str, app: str) -> str:
+    """The handle ``app`` knows this user by: always the same, made at first use.
+
+    The caller commits. Two first sign-ins at once may make two, both valid.
+    """
+    handle = db.scalar(
+        select(AppUserHandleRow.handle)
+        .where(AppUserHandleRow.user_id == user_id, AppUserHandleRow.app == app)
+        .order_by(AppUserHandleRow.id)
+        .limit(1)
+    )
+    if handle is None:
+        # Hex: the shared MySQL compares text ignoring case.
+        handle = secrets.token_hex(32)
+        db.add(AppUserHandleRow(handle=handle, app=app, user_id=user_id))
+        db.flush()
+    return handle
+
+
+class UsersUnavailable(Exception):
+    """There are no users at all: a wrong or half-restored database."""
+
+
+def user_states(db: Session, app: str, handles: list[str]) -> dict[str, dict]:
+    """State of the users behind ``handles``, by handle.
+
+    ``active`` and ``suspended`` come with the current ``user_id`` (another one
+    after a merge) and ``valid_after``, the epoch second before which every
+    sign-in was ended, or None. ``deleted``: this app was given the handle and
+    the account is gone. ``unknown``: not a handle of this app, which says
+    nothing about any account.
+    """
+    rows = db.execute(
+        select(AppUserHandleRow.handle, AppUserHandleRow.user_id, UserRow)
+        .outerjoin(UserRow, UserRow.id == AppUserHandleRow.user_id)
+        .where(AppUserHandleRow.app == app, AppUserHandleRow.handle.in_(handles))
+    ).all()
+    states: dict[str, dict] = {h: {"state": "unknown"} for h in handles}
+    for handle, user_id, user in rows:
+        if user is None:
+            states[handle] = {"state": "deleted"}
+        else:
+            states[handle] = {
+                "state": "active" if user.approved else "suspended",
+                "user_id": user_id,
+                "valid_after": _epoch_second(user),
+            }
+    gone = any(s["state"] == "deleted" for s in states.values())
+    if gone and db.scalar(select(UserRow.id).limit(1)) is None:
+        raise UsersUnavailable()
+    return states
+
+
 class AppTicketRequest(BaseModel):
     app: str = Field(min_length=1, max_length=64)
 
@@ -259,6 +320,13 @@ class AppTicketRequest(BaseModel):
 class AppTicketRedeemRequest(BaseModel):
     app: str = Field(min_length=1, max_length=64)
     ticket: str = Field(min_length=1, max_length=_MAX_TICKET_LENGTH)
+
+
+class AppTicketUsersRequest(BaseModel):
+    app: str = Field(min_length=1, max_length=64)
+    handles: list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = Field(
+        min_length=1, max_length=MAX_HANDLES
+    )
 
 
 _NOT_FOUND = "Not Found"
@@ -269,18 +337,27 @@ def _require_enabled() -> None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
 
-def _limit_redeem(request: Request) -> None:
-    """Per-address redeem limit. A route dependency, so it runs before body
-    validation and counts malformed calls too. Skipped in dev mode."""
+def _limit(request: Request, what: str) -> None:
     if is_dev_mode():
         return
     ip = client_ip(request) or "unknown"
-    if not _redeem_limiter.allow(ip, _redeem_per_minute()):
+    if not _redeem_limiter.allow(f"{what} {ip}", _redeem_per_minute()):
         raise HTTPException(status_code=429, detail="Too many requests")
 
 
+def _limit_users(request: Request) -> None:
+    """As ``_limit_redeem``, counted apart so neither uses up the other."""
+    _limit(request, "users")
+
+
+def _limit_redeem(request: Request) -> None:
+    """Per-address redeem limit. A route dependency, so it runs before body
+    validation and counts malformed calls too. Skipped in dev mode."""
+    _limit(request, "redeem")
+
+
 def build_app_ticket_router() -> APIRouter:
-    """``/app-ticket`` and ``/app-ticket/redeem``, mounted under ``/auth``."""
+    """``/app-ticket``, ``/redeem`` and ``/users`` below it, mounted under ``/auth``."""
     router = APIRouter()
 
     # The on/off check is a route dependency so it runs before the sign-in
@@ -323,6 +400,27 @@ def build_app_ticket_router() -> APIRouter:
             "user_id": user.id,
             "provider": user.provider,
             "provider_sub": user.provider_sub if user.provider == "apple" else None,
+            "handle": user_handle(db, user.id, body.app),
         }
+
+    @router.post(
+        "/app-ticket/users",
+        dependencies=[Depends(_require_enabled), Depends(_limit_users)],
+    )
+    def users(
+        body: AppTicketUsersRequest,
+        response: Response,
+        db: Session = Depends(get_db, scope="function"),
+    ):
+        """What became of an app's users, for the app's own server."""
+        if body.app not in app_ticket_audiences():
+            raise HTTPException(status_code=404, detail=_NOT_FOUND)
+        try:
+            states = user_states(db, body.app, body.handles)
+        except UsersUnavailable:
+            logger.error("No users in the database: no state given")
+            raise HTTPException(status_code=503, detail="Try again later")
+        response.headers["Cache-Control"] = "no-store"
+        return {"users": states}
 
     return router
