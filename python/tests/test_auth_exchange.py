@@ -251,6 +251,15 @@ def test_code_without_single_use_claims_is_refused(tmp_path, drop):
         done()
 
 
+def test_process_instance_changes_in_a_forked_child(monkeypatch):
+    from flyfun_common.auth import single_use
+
+    here = single_use.process_instance()
+    assert single_use.process_instance() == here
+    monkeypatch.setattr(single_use.os, "getpid", lambda: -1)
+    assert single_use.process_instance() != here
+
+
 def test_exchange_codes_are_distinct():
     from flyfun_common.auth.jwt_utils import create_exchange_code, decode_exchange_code
 

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 
-from flyfun_common.auth.single_use import PROCESS_INSTANCE
+from flyfun_common.auth.single_use import process_instance
 
 JWT_ALGORITHM = "HS256"
 
@@ -124,10 +124,10 @@ def create_exchange_code(
     used PKCE, its S256 ``code_challenge`` — NOT the session token. Verified
     and traded for the session JWT at ``/auth/exchange``, once. ``jti`` is
     random; ``ins`` names the process that may exchange it (default: this one,
-    ``single_use.PROCESS_INSTANCE``).
+    ``single_use.process_instance()``).
     """
     if instance is None:
-        instance = PROCESS_INSTANCE
+        instance = process_instance()
     now = datetime.now(timezone.utc)
     payload = {
         "purpose": _EXCHANGE_CODE_PURPOSE,
