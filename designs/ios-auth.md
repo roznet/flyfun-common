@@ -83,14 +83,17 @@ Key types:
 
 Each app registers its **own** custom scheme, and the server enforces an exact
 allowlist so a second app registering a `flyfun*` scheme can't intercept the
-callback. The allowlist defaults to `{flyfunweather, flyfunforms}` and is
-overridable via the `OAUTH_ALLOWED_SCHEMES` env var.
+callback. The allowlist defaults to `{flyfunweather, flyfunforms, flyfunboarding}` and is
+overridable via the `OAUTH_ALLOWED_SCHEMES` env var. An override **replaces** the
+whole list, so a new app's scheme goes into the default
+(`_DEFAULT_ALLOWED_SCHEMES` in `auth/config.py`), not into one deployment's env.
 
 | App | Scheme |
 |-----|--------|
 | flyfun-weather | `flyfunweather` |
 | flyfun-forms | `flyfunforms` |
-| new app | `flyfun<app>` — **add it to the server allowlist** before shipping |
+| flyfunboarding | `flyfunboarding` (from 0.6.22) |
+| new app | `flyfun<app>` — **add it to the default allowlist** before shipping |
 
 Register the scheme in `Info.plist` under `CFBundleURLTypes` → `CFBundleURLSchemes`.
 (`ASWebAuthenticationSession(callback: .customScheme(...))` captures the callback
@@ -265,15 +268,15 @@ Apple Sign-In: `APPLE_CLIENT_ID` (Service ID), `APPLE_TEAM_ID`, `APPLE_KEY_ID`,
 native token validation).
 
 OAuth callback: `OAUTH_ALLOWED_SCHEMES` (comma-separated allowlist; defaults to
-`flyfunweather,flyfunforms`). `JWT_SECRET` signs both session tokens and the
+`flyfunweather,flyfunforms,flyfunboarding`; an override replaces the list). `JWT_SECRET` signs both session tokens and the
 short-TTL exchange codes.
 
 ## Xcode Setup Checklist
 
 - [ ] Add the `flyfun-common` Swift package; link `FlyFunCommon`. Ensure resolved
       rzutils ≥ 1.0.31.
-- [ ] Register the app's own custom URL scheme in `Info.plist`, and add it to the
-      server's `OAUTH_ALLOWED_SCHEMES` allowlist.
+- [ ] Register the app's own custom URL scheme in `Info.plist`, and add it to
+      `_DEFAULT_ALLOWED_SCHEMES` (python `auth/config.py`).
 - [ ] Add the `Sign in with Apple` capability (for native Apple Sign-In).
 - [ ] Ensure App Transport Security allows the API domain (HTTPS is fine by default).
 
