@@ -34,7 +34,7 @@ Items 1 and 2 below describe the state before this update.
    `state` binding closes login-CSRF. Since 0.6.22 it is **single use**, without
    a table: `/auth/exchange` spends the random `jti` in process memory
    (`auth/single_use.py`, `UsedIds`), and accepts only codes whose `ins` is the
-   id of the process that minted it (`PROCESS_INSTANCE`, random per process).
+   id of the process that minted it (`process_instance()`, random per process id, so a worker forked after import gets its own).
    Another server sharing `JWT_SECRET`, or the same one after a restart, refuses
    the code, and the app signs in again. The code is spent only once `state` and
    the PKCE verifier match, so a refused attempt leaves it usable. A server that

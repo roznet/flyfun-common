@@ -6,9 +6,9 @@ it after that, until the code would have expired anyway. Nothing is stored in
 the database: no table, no migration.
 
 Memory is per process, so it only holds if one process answers for a code.
-Exchange codes therefore also carry ``PROCESS_INSTANCE``, a random id drawn
-when this module is first imported: ``/auth/exchange`` accepts only codes this
-same process minted. Two servers that share ``JWT_SECRET``, or a restarted
+Exchange codes therefore also carry ``process_instance()``, a random id drawn
+once per process id (so a worker forked after import gets its own):
+``/auth/exchange`` accepts only codes this same process minted. Two servers that share ``JWT_SECRET``, or a restarted
 one, refuse each other's codes, and the app signs in again. A server that runs
 several worker processes behind one address would refuse most codes, so it
 needs a shared store (a table with ``jti`` as primary key and ``expires_at``)
@@ -17,13 +17,23 @@ before it adds workers.
 
 from __future__ import annotations
 
+import os
 import secrets
 import threading
 import time
 
-# Random per process: codes minted by another process (or before a restart)
-# carry a different value.
-PROCESS_INSTANCE = secrets.token_hex(8)
+_instance: tuple[int, str] | None = None
+_instance_lock = threading.Lock()
+
+
+def process_instance() -> str:
+    """A random id for this process; codes minted elsewhere carry another."""
+    global _instance
+    pid = os.getpid()
+    with _instance_lock:
+        if _instance is None or _instance[0] != pid:
+            _instance = (pid, secrets.token_hex(8))
+        return _instance[1]
 
 
 class UsedIds:

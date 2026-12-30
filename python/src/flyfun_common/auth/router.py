@@ -55,7 +55,7 @@ from flyfun_common.auth.jwt_utils import (
     get_jwt_cookie_max_age,
 )
 from flyfun_common.auth.client_ip import client_ip
-from flyfun_common.auth.single_use import PROCESS_INSTANCE, UsedIds
+from flyfun_common.auth.single_use import UsedIds, process_instance
 from flyfun_common.auth.signup_guard import (
     OnSignupRefused,
     guard_new_account,
@@ -664,7 +664,7 @@ def create_auth_router(
         # Single use, spent only once state and PKCE match, so a wrong attempt
         # doesn't use up the app's code. Only the process that minted the code
         # remembers it, so a code from another process is refused too.
-        if claims.get("ins") != PROCESS_INSTANCE or not _used_exchange_codes.consume(
+        if claims.get("ins") != process_instance() or not _used_exchange_codes.consume(
             str(claims.get("jti") or ""), float(claims["exp"])
         ):
             raise HTTPException(status_code=400, detail="Invalid or expired code")
