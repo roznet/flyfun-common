@@ -55,6 +55,7 @@ from flyfun_common.auth.jwt_utils import (
     get_jwt_cookie_max_age,
 )
 from flyfun_common.auth.client_ip import client_ip
+from flyfun_common.auth.single_use import PROCESS_INSTANCE, UsedIds
 from flyfun_common.auth.signup_guard import (
     OnSignupRefused,
     guard_new_account,
@@ -93,6 +94,9 @@ _apple_jwks_client: pyjwt.PyJWKClient | None = None
 _APPLE_JWKS_COOLDOWN_S = 60.0
 
 # Client-generated OAuth `state` nonce: opaque, URL-safe, bounded length.
+# Exchange codes already traded for a session (see auth/single_use.py).
+_used_exchange_codes = UsedIds()
+
 _OAUTH_STATE_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 # S256 challenge: base64url (no padding) of a SHA-256 digest.
 _PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
@@ -635,8 +639,9 @@ def create_auth_router(
 
         The code is a short-TTL signed JWT minted by the OAuth callback. We
         verify its signature/expiry, require its bound ``state`` to match the
-        one the client presents (login-CSRF defense), then return the real
-        session token in the JSON body — never in a URL.
+        one the client presents (login-CSRF defense) and the PKCE verifier,
+        spend it (single use), then return the real session token in the JSON
+        body — never in a URL.
         """
         try:
             claims = decode_exchange_code(body.code, get_jwt_secrets())
@@ -655,6 +660,14 @@ def create_auth_router(
             body.code_verifier and verify_pkce_s256(body.code_verifier, challenge)
         ):
             raise HTTPException(status_code=400, detail="Invalid code verifier")
+
+        # Single use, spent only once state and PKCE match, so a wrong attempt
+        # doesn't use up the app's code. Only the process that minted the code
+        # remembers it, so a code from another process is refused too.
+        if claims.get("ins") != PROCESS_INSTANCE or not _used_exchange_codes.consume(
+            str(claims.get("jti") or ""), float(claims["exp"])
+        ):
+            raise HTTPException(status_code=400, detail="Invalid or expired code")
 
         user = db.get(UserRow, claims.get("uid"))
         if user is None:

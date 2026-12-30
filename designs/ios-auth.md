@@ -271,7 +271,7 @@ native token validation; never an app that uses app tickets).
 
 OAuth callback: `OAUTH_ALLOWED_SCHEMES` (comma-separated allowlist; defaults to
 `flyfunweather,flyfunforms,flyfunboarding`; an override replaces the list). `JWT_SECRET` signs both session tokens and the
-short-TTL exchange codes.
+short-TTL, single-use exchange codes.
 
 ## Xcode Setup Checklist
 
