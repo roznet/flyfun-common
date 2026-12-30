@@ -164,7 +164,7 @@ def test_scheme_allowlist(monkeypatch):
 
     monkeypatch.delenv("OAUTH_ALLOWED_SCHEMES", raising=False)
     schemes = get_allowed_callback_schemes()
-    assert "flyfunweather" in schemes
+    assert schemes == frozenset({"flyfunweather", "flyfunforms", "flyfunboarding"})
     assert "flyfunmalicious" not in schemes
 
     monkeypatch.setenv("OAUTH_ALLOWED_SCHEMES", "flyfunweather, flyfunnew")

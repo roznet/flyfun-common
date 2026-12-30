@@ -22,7 +22,8 @@ SUPPORTED_PROVIDERS = ("google", "apple", "email")
 # Replaces the old loose ``flyfun[a-z0-9-]*`` regex: a second app registering a
 # ``flyfun*`` scheme must not be able to receive the callback. Override in
 # deployment via OAUTH_ALLOWED_SCHEMES (comma-separated) as new apps ship.
-_DEFAULT_ALLOWED_SCHEMES = frozenset({"flyfunweather", "flyfunforms"})
+# Setting OAUTH_ALLOWED_SCHEMES replaces this whole set, so a new app goes here.
+_DEFAULT_ALLOWED_SCHEMES = frozenset({"flyfunweather", "flyfunforms", "flyfunboarding"})
 
 
 def get_allowed_callback_schemes() -> frozenset[str]:
