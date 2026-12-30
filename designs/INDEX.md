@@ -10,7 +10,7 @@ Related: flyfun-weather, flyfun-customs
 
 ### auth
 Google/Apple OAuth login, JWT session cookies, rolling sessions, cross-subdomain SSO via `.flyfun.aero` cookie domain, and post-login `?next=` redirects. Provides a mountable FastAPI auth router, the `SlidingSessionMiddleware`, and configuration helpers.
-Includes app tickets (`/auth/app-ticket`, `/redeem`): a 60-second sign-in for an app whose server must not hold `JWT_SECRET` (→ app-ticket.md).
+Includes app tickets (`/auth/app-ticket`, `/redeem`, `/users`): a 60-second sign-in for an app whose server must not hold `JWT_SECRET` (→ app-ticket.md).
 Key exports: `create_auth_router`, `signup_activity`, `app_ticket_audiences`, `derive_secret`, `session_middleware_secret`, `decode_session_token`, `SlidingSessionMiddleware`, `OriginCheckMiddleware`, `public_url_for`, `email_url_for`, `create_token`, `decode_token`, `COOKIE_NAME`, `get_jwt_secret`, `is_dev_mode`
 → Full doc: auth.md
 

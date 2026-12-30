@@ -65,6 +65,7 @@ from flyfun_common.db.deps import (
     bump_session_epoch,
     current_user_id,
     get_db,
+    issued_before_epoch,
     require_first_party_session,
 )
 from flyfun_common.db.models import (
@@ -658,6 +659,11 @@ def create_auth_router(
         user = db.get(UserRow, claims.get("uid"))
         if user is None:
             raise HTTPException(status_code=400, detail="Invalid code")
+        # "Log out everywhere" also ends a sign-in that was under way.
+        if issued_before_epoch(
+            user, datetime.fromtimestamp(claims["iat"], tz=timezone.utc)
+        ):
+            raise HTTPException(status_code=400, detail="Invalid or expired code")
         if not user.approved:
             raise HTTPException(status_code=403, detail="Account is pending approval")
 

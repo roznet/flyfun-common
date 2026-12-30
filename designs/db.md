@@ -101,6 +101,16 @@ Helper utilities in `flyfun_common.payments` (`donations`, `stripe_client`) and 
 | `ip` | String(64) indexed | |
 | `attempted_at` | DateTime(tz) indexed | |
 
+**`app_user_handles`** — a user as known to an app that signs in with app tickets ([app-ticket.md](./app-ticket.md), "Handles"). Created by the weather app's Alembic. Rows outlive their user: that is how the app learns of a deletion, so never purge them as orphans.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | Integer PK | Auto-increment |
+| `handle` | String(64) unique | Random hex |
+| `app` | String(32) | As in `APP_TICKET_AUDIENCES` |
+| `user_id` | String(64) indexed | No FK, no unique key: a merge moves it |
+| `created_at` | DateTime(tz) | |
+
 **`signup_events`** — one row per new-account attempt (created or refused), counted by `auth.signup_guard`'s per-IP / per-domain limits and grouped for the admin digest. Created by the weather app's Alembic. Kept 90 days (`purge_old_signup_events`).
 
 | Column | Type | Notes |

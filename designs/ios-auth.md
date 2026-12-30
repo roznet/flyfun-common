@@ -228,7 +228,9 @@ let ticket = try await authService.appTicket(for: "boarding", session: rollingSe
 Prefer the **native** button (`SignInWithAppleButton`) with
 `exchangeAppleCredential(_:)` — it's the standard for flyfun apps and avoids a web
 round-trip. Web-based Apple sign-in still works via `signIn(provider: "apple")` if
-you need it. Native Apple Sign-In requires the `Sign in with Apple` capability and
+you need it. An app that uses app tickets always takes the web one, and is never
+listed in `APPLE_APP_IDS` ([app-ticket.md](app-ticket.md), "What the app must do").
+Native Apple Sign-In requires the `Sign in with Apple` capability and
 the `APPLE_*` server env vars below.
 
 **Nonce (0.6.18).** Set `request.nonce = nonce.hashed` from a fresh
@@ -265,7 +267,7 @@ Google OAuth: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
 
 Apple Sign-In: `APPLE_CLIENT_ID` (Service ID), `APPLE_TEAM_ID`, `APPLE_KEY_ID`,
 `APPLE_PRIVATE_KEY` (PEM ES256), `APPLE_APP_IDS` (comma-separated bundle ids, for
-native token validation).
+native token validation; never an app that uses app tickets).
 
 OAuth callback: `OAUTH_ALLOWED_SCHEMES` (comma-separated allowlist; defaults to
 `flyfunweather,flyfunforms,flyfunboarding`; an override replaces the list). `JWT_SECRET` signs both session tokens and the
