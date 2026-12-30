@@ -560,11 +560,13 @@ def test_code_from_before_logout_all_is_refused(env):
 
     client, SessionLocal = env
     body = {"code": create_exchange_code("u-apple", "state-1", SECRET), "state": "state-1"}
+    # A second code from the same sign-in moment: codes are single use.
+    later = {"code": create_exchange_code("u-apple", "state-1", SECRET), "state": "state-1"}
     assert client.post("/auth/exchange", json=body).status_code == 200
     with SessionLocal() as db:
         bump_session_epoch(db.get(UserRow, "u-apple"))
         db.commit()
-    r = client.post("/auth/exchange", json=body)
+    r = client.post("/auth/exchange", json=later)
     assert (r.status_code, r.json()["detail"]) == (400, "Invalid or expired code")
 
 

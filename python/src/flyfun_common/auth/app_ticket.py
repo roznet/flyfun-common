@@ -54,6 +54,7 @@ from flyfun_common.auth.client_ip import client_ip
 from flyfun_common.auth.config import is_dev_mode
 from flyfun_common.auth.jwt_utils import JWT_ALGORITHM
 from flyfun_common.auth.keys import derive_secret
+from flyfun_common.auth.single_use import UsedIds
 from flyfun_common.db.deps import (
     _epoch_second,
     get_db,
@@ -166,28 +167,8 @@ def decode_app_ticket(ticket: str, app: str) -> dict:
     return claims
 
 
-class UsedTickets:
-    """Ticket ids already redeemed, kept until the ticket would expire anyway."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._used: dict[str, float] = {}
-
-    def consume(self, jti: str, expires_at: float) -> bool:
-        """Mark ``jti`` used. False if it already was (a replay)."""
-        now = time.time()
-        with self._lock:
-            for key in [k for k, exp in self._used.items() if exp < now]:
-                del self._used[key]
-            if jti in self._used:
-                return False
-            # Keep it a little past expiry: clocks of decode and here differ.
-            self._used[jti] = expires_at + 5
-            return True
-
-    def clear(self) -> None:
-        with self._lock:
-            self._used.clear()
+# Kept under its old name for callers that import it from here.
+UsedTickets = UsedIds
 
 
 class SlidingWindowLimiter:

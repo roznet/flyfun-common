@@ -1,7 +1,7 @@
 """Tests for the native auth-code deep-link flow (H8 hardening).
 
 Covers the exchange-code helpers and the POST /auth/exchange endpoint:
-single-use signed code, state binding (login-CSRF defense), expiry, forged
+single-use signed code (per process), state binding (login-CSRF defense), expiry, forged
 codes, and the exact-scheme allowlist on /auth/login.
 """
 
@@ -154,6 +154,110 @@ def test_exchange_expired_code_rejected(tmp_path):
         from flyfun_common.db.engine import reset_engine
 
         reset_engine()
+
+
+# --- single use ----------------------------------------------------------------
+
+
+def _exchange_env(tmp_path):
+    _app, client, session = _fresh_app(tmp_path)
+
+    def done():
+        session.close()
+        from flyfun_common.db.engine import reset_engine
+
+        reset_engine()
+
+    return client, done
+
+
+def test_exchange_code_works_once(tmp_path):
+    from flyfun_common.auth.config import get_jwt_secret
+    from flyfun_common.auth.jwt_utils import create_exchange_code
+
+    client, done = _exchange_env(tmp_path)
+    try:
+        body = {"code": create_exchange_code("dev-user-001", "s-1", get_jwt_secret()), "state": "s-1"}
+        assert client.post("/auth/exchange", json=body).status_code == 200
+        again = client.post("/auth/exchange", json=body)
+        assert (again.status_code, again.json()) == (400, {"detail": "Invalid or expired code"})
+        # Another code for the same user still works.
+        other = {"code": create_exchange_code("dev-user-001", "s-1", get_jwt_secret()), "state": "s-1"}
+        assert client.post("/auth/exchange", json=other).status_code == 200
+    finally:
+        done()
+
+
+def test_failed_attempt_does_not_use_up_the_code(tmp_path):
+    """A wrong state or verifier is refused without spending the code."""
+    from flyfun_common.auth.config import get_jwt_secret
+    from flyfun_common.auth.jwt_utils import create_exchange_code
+
+    client, done = _exchange_env(tmp_path)
+    try:
+        verifier, challenge = _pkce_pair()
+        code = create_exchange_code(
+            "dev-user-001", "s-1", get_jwt_secret(), code_challenge=challenge
+        )
+        bad_state = {"code": code, "state": "other", "code_verifier": verifier}
+        bad_verifier = {"code": code, "state": "s-1", "code_verifier": _pkce_pair()[0]}
+        assert client.post("/auth/exchange", json=bad_state).status_code == 400
+        assert client.post("/auth/exchange", json=bad_verifier).status_code == 400
+        good = {"code": code, "state": "s-1", "code_verifier": verifier}
+        assert client.post("/auth/exchange", json=good).status_code == 200
+        assert client.post("/auth/exchange", json=good).status_code == 400
+    finally:
+        done()
+
+
+def test_code_from_another_process_is_refused(tmp_path):
+    """Only the process that minted a code remembers it was used."""
+    from flyfun_common.auth.config import get_jwt_secret
+    from flyfun_common.auth.jwt_utils import create_exchange_code
+
+    client, done = _exchange_env(tmp_path)
+    try:
+        code = create_exchange_code(
+            "dev-user-001", "s-1", get_jwt_secret(), instance="another-process"
+        )
+        r = client.post("/auth/exchange", json={"code": code, "state": "s-1"})
+        assert (r.status_code, r.json()) == (400, {"detail": "Invalid or expired code"})
+    finally:
+        done()
+
+
+@pytest.mark.parametrize("drop", ["jti", "ins"])
+def test_code_without_single_use_claims_is_refused(tmp_path, drop):
+    """A code in the old format (no ``jti`` / ``ins``) is refused."""
+    import jwt as pyjwt
+
+    from flyfun_common.auth.config import get_jwt_secret
+    from flyfun_common.auth.jwt_utils import (
+        JWT_ALGORITHM,
+        create_exchange_code,
+        decode_exchange_code,
+    )
+
+    client, done = _exchange_env(tmp_path)
+    try:
+        claims = decode_exchange_code(
+            create_exchange_code("dev-user-001", "s-1", get_jwt_secret()), get_jwt_secret()
+        )
+        del claims[drop]
+        code = pyjwt.encode(claims, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+        r = client.post("/auth/exchange", json={"code": code, "state": "s-1"})
+        assert r.status_code == 400
+    finally:
+        done()
+
+
+def test_exchange_codes_are_distinct():
+    from flyfun_common.auth.jwt_utils import create_exchange_code, decode_exchange_code
+
+    a = decode_exchange_code(create_exchange_code("u", "s", "secret"), "secret")
+    b = decode_exchange_code(create_exchange_code("u", "s", "secret"), "secret")
+    assert a["jti"] != b["jti"] and len(a["jti"]) == 32
+    assert a["ins"] == b["ins"]
 
 
 # --- scheme allowlist --------------------------------------------------------

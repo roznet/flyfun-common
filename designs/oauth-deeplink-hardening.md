@@ -10,6 +10,8 @@ Related: [ios-auth.md](ios-auth.md), [auth.md](auth.md).
 - **PKCE.** `/auth/login` accepts an optional `code_challenge` (S256 only, `code_challenge_method=S256`). It is bound into the exchange code as a `cc` claim, and `/auth/exchange` then requires the matching `code_verifier`.
   - This closes the interception residual in item 2 for clients that use it: on Android any app can register the custom scheme, and an intercepted `code`+`state` is useless without the verifier.
   - Clients that send no challenge are unchanged.
+
+**Update 0.6.22 (2026-12):** the exchange code is single use, per process (item 2). If the connection drops after the server answered, the app's retry with the same code is refused and the user taps Sign in again. Every shipped client exchanges a code once.
   - The Android forms app sends one. The Swift `FlyFunAuthService` does not yet; on iOS `ASWebAuthenticationSession` already delivers the callback privately.
 
 Items 1 and 2 below describe the state before this update.
@@ -26,17 +28,19 @@ Items 1 and 2 below describe the state before this update.
    than the original Phase-1 (which reintroduced `token=` for everyone): each app
    migrates on its own cadence and gets full hardening the moment it does. Drop
    the legacy branch once every consuming app sends `state`.
-2. **Stateless signed code, no DB store.** The code is a 60-second JWT
-   (`purpose:"oauth_exchange"`, `uid`, `state`) signed with `JWT_SECRET`
-   (`jwt_utils.create_exchange_code` / `decode_exchange_code`), **not** a
-   single-use store. The `state` binding closes login-CSRF. It is deliberately
-   **not single-use**: the short TTL bounds replay rather than eliminating it —
-   a leaked `code`+`state` callback URL can be replayed within 60 s to mint the
-   user's session. **Accepted residual**, because `ASWebAuthenticationSession`
-   captures the callback privately (not broadcast to other apps) and the window
-   is short; the realistic leak surface is server/proxy 302 logs. To close it,
-   add delete-on-read via a `jti` in the existing short-TTL store (the original
-   design's approach).
+2. **Signed code, single use, no DB store.** The code is a 60-second JWT
+   (`purpose:"oauth_exchange"`, `uid`, `state`, `jti`, `ins`) signed with
+   `JWT_SECRET` (`jwt_utils.create_exchange_code` / `decode_exchange_code`). The
+   `state` binding closes login-CSRF. Since 0.6.22 it is **single use**, without
+   a table: `/auth/exchange` spends the random `jti` in process memory
+   (`auth/single_use.py`, `UsedIds`), and accepts only codes whose `ins` is the
+   id of the process that minted it (`PROCESS_INSTANCE`, random per process).
+   Another server sharing `JWT_SECRET`, or the same one after a restart, refuses
+   the code, and the app signs in again. The code is spent only once `state` and
+   the PKCE verifier match, so a refused attempt leaves it usable. A server that
+   runs several worker processes would refuse most codes: it needs a shared store
+   (`jti` primary key, `expires_at`) before it adds workers. Weather and forms
+   each run one uvicorn process.
 
 Code map: server — `auth/router.py` (`/auth/login` state+scheme allowlist,
 callback mints code, new `POST /auth/exchange`), `auth/config.py`

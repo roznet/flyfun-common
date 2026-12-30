@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import secrets
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 import jwt
+
+from flyfun_common.auth.single_use import PROCESS_INSTANCE
 
 JWT_ALGORITHM = "HS256"
 
@@ -22,14 +25,15 @@ _DEFAULT_REFRESH_THRESHOLD_DAYS = 15
 # JWT_SECRET a forged code can't be exchanged; because it is bound to ``state``
 # an injected callback can't authenticate the victim.
 #
-# NOTE: this is a *stateless* code, deliberately NOT single-use — there is no
-# server-side used-code store. The short TTL bounds the replay window. A client
-# that sends a PKCE ``code_challenge`` at /auth/login gets a code bound to it
+# The code is single use: it carries a random ``jti`` and the id of the process
+# that minted it (``ins``), and /auth/exchange spends the ``jti`` in that
+# process's memory (``auth/single_use.py``). No table. A client that sends a
+# PKCE ``code_challenge`` at /auth/login gets a code bound to it
 # (``cc`` claim), and /auth/exchange then requires the matching
 # ``code_verifier``: a callback URL that leaks or is intercepted (any Android
 # app can register a custom scheme; ASWebAuthenticationSession on iOS delivers
 # privately) cannot be redeemed without the verifier, which never leaves the
-# app. Clients that send no challenge keep the TTL-only protection.
+# app. Clients that send no challenge rely on ``state``, the TTL and single use.
 EXCHANGE_CODE_TTL_SECONDS = 60
 _EXCHANGE_CODE_PURPOSE = "oauth_exchange"
 
@@ -112,18 +116,25 @@ def create_exchange_code(
     secret: str,
     ttl_seconds: int = EXCHANGE_CODE_TTL_SECONDS,
     code_challenge: str | None = None,
+    instance: str | None = None,
 ) -> str:
     """Mint a short-TTL, signed authorization code for the deep-link exchange.
 
     Carries the user id, the client's ``state`` nonce and, when the client
     used PKCE, its S256 ``code_challenge`` — NOT the session token. Verified
-    and traded for the session JWT at ``/auth/exchange``.
+    and traded for the session JWT at ``/auth/exchange``, once. ``jti`` is
+    random; ``ins`` names the process that may exchange it (default: this one,
+    ``single_use.PROCESS_INSTANCE``).
     """
+    if instance is None:
+        instance = PROCESS_INSTANCE
     now = datetime.now(timezone.utc)
     payload = {
         "purpose": _EXCHANGE_CODE_PURPOSE,
         "uid": user_id,
         "state": state or "",
+        "jti": secrets.token_hex(16),
+        "ins": instance,
         "iat": now,
         "exp": now + timedelta(seconds=ttl_seconds),
     }
