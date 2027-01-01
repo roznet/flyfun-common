@@ -1,49 +1,52 @@
-## Code Design Principles
+# flyfun-common
 
-- When adding logic around library calls, first consider whether it would be better to enhance the library itself rather than adding wrapper logic in the client code.
-- Prefer pushing complexity into well-tested, reusable library code over ad-hoc client-side handling.
+Shared sign-in, user database and payments for the FlyFun services, as two libraries released from one repo:
 
-- always be careful to review, abstract common logic. 
-- search for existing logic before duplicating and avoid code duplication
-- always try to think of a few ways to implement and compare pros and cons before deciding
-- always consider maintainability, testability, readability and possible future extensions
+- **`python/`**: `flyfun-common` on PyPI (FastAPI auth, SQLAlchemy models, OAuth, API tokens, payments).
+- **`Sources/`**: Swift package with `FlyFunCommon` (sign-in client, rolling Bearer session, date/time helpers) and
+  `FlyFunFlight` (flight date/time field, "Import from Weather").
 
-## Changing Function Signatures
+This is a **library**: flyfun-weather, flyfun-forms and flyfun-apps use the Python side, the iOS apps of weather, forms
+and boarding the Swift side. A mistake in auth reaches all of them.
 
-- When changing a function's signature (adding/removing/renaming parameters), grep for ALL callers across the codebase and update them — not just the obvious ones.
-- Pay special attention to FastAPI dependency functions (`Depends(fn)`) that are also called directly. `Depends()` default values silently become real values when called outside DI, causing runtime errors with no static warning.
-- Avoid functions used as both `Depends(fn)` and called directly. If unavoidable, split into a pure logic function (no `Depends` defaults) and a thin DI wrapper.
+Start with `designs/INDEX.md` and read the doc of the module before changing it. Update it in the same change.
 
-## Before implementing or planning new functionality, and before exploring the code by reading files, follow these steps to leverage existing resources and get overall big picture first.
+## Test
 
-  Check for existing utilities and patterns:
-  1. Call `list_libraries` to discover what's available across the codebase
-  2. If something relevant exists, call `get_design_doc` for implementation details
-  3. For `[library]` entries: import and reuse the code
-  4. For `[project]` entries: use as inspiration for patterns or architecture to follow
+```bash
+cd python && ../venv/bin/python -m pytest -q     # venv at the repo root; SQLite, no network
+swift test                                       # from the repo root; needs macOS
+```
 
-  If the MCP tools above (`list_libraries`, `get_design_doc`) are not available, use the design docs instead:
-  1. Read `designs/INDEX.md` to get an overview of all modules and their key exports
-  2. Read the relevant `designs/<module>.md` file identified from the index for detailed design and implementation guidance
-  3. For `[library]` entries: import and reuse the code
-  4. For `[project]` entries: use as inspiration for patterns or architecture to follow
+- No venv: `python3 -m venv venv && venv/bin/pip install -e 'python[dev]'`. In a worktree, make one there: the
+  install is editable, so another checkout's venv tests that checkout's code.
+- CI (`tests.yml`) runs both suites on every push to any branch, and builds the package for iOS. Without Xcode, push a
+  branch and read its result. It tests Swift with `xcodebuild`, because `swift build` doesn't compile String Catalogs.
+- On the owner's Mac, queue Swift builds and tests: `jobq run -- swift test`.
 
-## Alembic Migrations
+## Things that bite
 
-Dev uses SQLite, production uses MySQL. Migrations must work on both:
+- **Consumers upgrade at different times.** Keep old callers and already issued sessions and tokens working, or say
+  clearly in the change what breaks. grep the sibling repos for callers before changing a signature.
+- **No migrations here.** The library ships only the models. A new table or column needs an Alembic migration in the
+  app that owns the shared database (flyfun-weather), deployed with or before the code that uses it.
+- **`get_db` is always `Depends(get_db, scope="function")`**, and a handler that takes it is a plain `def`. The reasons
+  are in `designs/db.md`.
+- **Keys come from `derive_secret`, never the raw `JWT_SECRET`**, one purpose each (`designs/auth.md`).
+- **Routes that manage the account use `require_first_party_session`**: `current_user_id` also accepts API and OAuth
+  tokens.
+- **Links that leave the request use `PUBLIC_BASE_URL`**, never the `Host` header.
+- **Native sign-in returns a one-time code, never the JWT, in a URL** (`designs/oauth-deeplink-hardening.md`).
+- `Depends()` defaults become real values when a dependency function is called directly. Split it into a plain function
+  and a thin `Depends` wrapper.
 
-- **Always use `batch_alter_table`** for ALTER operations (add/drop columns, constraints). SQLite doesn't support ALTER natively — batch mode does a copy-and-move. MySQL handles it as a normal ALTER. The env.py has `render_as_batch=True` as a safety net, but prefer explicit `batch_alter_table` in migration code.
-- **`op.create_table` / `op.drop_table`** work on both dialects without batch mode.
-- **Named constraints** (e.g. `create_foreign_key("fk_flights_aircraft_id", ...)`) — use them so the downgrade can reference them by name.
-- **Reference migration 004** (`004_flight_profiles.py`) as the canonical pattern for "create table + add FK column to existing table."
-- **Column renames on MySQL** need `existing_type` parameter — see memory note.
-- If dialect-specific logic is needed, use `op.get_bind().dialect.name == "mysql"` (see migrations 014, 015).
+## Versions
 
-## Setup
+One version and one `v0.x.y` tag for both libraries. The number is in `python/pyproject.toml`. Python consumers set a
+minimum version; the apps pin an exact version or revision, so a Swift change reaches an app only when it moves its
+pin. Publishing to PyPI and pushing tags are the owner's steps.
 
-- don't run npm run build as for development we use npv run dev
-- use venv activate if venv exist so we use correct library. If there are no venv in current directory, check ../main/venv and activate this. It means we are in a git worktree and main venv should be used
-- use .env file to set environment variables for local development
+The repo is public: no keys, personal data or private hosts.
 
 ## Whose GitHub text counts
 
